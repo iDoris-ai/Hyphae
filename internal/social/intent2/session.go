@@ -90,7 +90,7 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 	case responder == e.Author:
 		return nil, fmt.Errorf("%w: author cannot respond to their own intent", ErrNotParty)
 	}
-	offer := maps.Clone(b.Offer)
+	offer := cloneFields(b.Offer)
 	if offer == nil {
 		offer = map[string]any{}
 	}
@@ -140,7 +140,7 @@ func (s *Session) View(side int) map[string]any {
 	if side < 0 || side > 1 {
 		return nil
 	}
-	return maps.Clone(s.view[side])
+	return cloneFields(s.view[side])
 }
 
 // Changed returns the sorted keys whose disclosed value changed (changed_claim).
@@ -156,7 +156,7 @@ func (s *Session) Revealed(side int) map[string]any {
 	if side < 0 || side > 1 {
 		return nil
 	}
-	return maps.Clone(s.revealed[side])
+	return cloneFields(s.revealed[side])
 }
 
 // Confirmed reports whether side confirmed the match; Counts returns how many
@@ -211,9 +211,10 @@ func (s *Session) Apply(m Message, now int64) error {
 	if s.state != Confirmed && e.CreatedAt > s.expires {
 		return ErrExpired
 	}
-	// Everything counts toward the per-side cap (accept included), except
-	// decline, which is always allowed in a non-terminal engaged state (01 §3.5).
-	if _, isDecline := m.Body.(*Decline); !isDecline && s.counts[side] >= MaxMessages {
+	// Everything counts toward the per-side cap (accept included), except the
+	// closing messages decline, withdraw and reveal: a side that used its 16
+	// must still be able to stop, or hand over contact after Confirmed (01 §3.5).
+	if !closing(m.Body) && s.counts[side] >= MaxMessages {
 		return fmt.Errorf("%w: %s from side %d over the message cap", ErrRejected, m.Type, side)
 	}
 	engaged := s.state == Responded || s.state == Disclosing || s.state == Proposing
@@ -257,7 +258,7 @@ func (s *Session) Apply(m Message, now int64) error {
 	case *Reveal: // only in Confirmed, once per side; state does not change
 		if s.state == Confirmed && s.revealed[side] == nil {
 			ok = true
-			s.revealed[side] = maps.Clone(b.Fields)
+			s.revealed[side] = cloneFields(b.Fields)
 		}
 	case *Decline: // either side, from any engaged state or Matched
 		if engaged || s.state == Matched {
@@ -287,6 +288,36 @@ func (s *Session) merge(side int, fields map[string]any) {
 		if old, ok := s.view[side][k]; ok && !EqualValue(old, val) {
 			s.changed[side][k] = true
 		}
-		s.view[side][k] = val
+		s.view[side][k] = cloneValue(val)
 	}
+}
+
+func closing(b any) bool {
+	switch b.(type) {
+	case *Decline, *Withdraw, *Reveal:
+		return true
+	}
+	return false
+}
+
+// cloneFields deep-copies a field map (list values are slices); nil stays nil.
+func cloneFields(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case []string:
+		return slices.Clone(x)
+	case []int64:
+		return slices.Clone(x)
+	}
+	return v
 }

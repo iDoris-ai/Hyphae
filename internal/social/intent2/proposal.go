@@ -19,7 +19,7 @@ func (s *Session) voidLapsedProposal(now int64) {
 // CurrentProposal returns the current proposal: event ID, full terms (a
 // counter already resolved), its author side, and whether there is one.
 func (s *Session) CurrentProposal() (id string, terms map[string]any, by int, ok bool) {
-	return s.propID, maps.Clone(s.propTerms), s.propBy, s.propID != ""
+	return s.propID, cloneFields(s.propTerms), s.propBy, s.propID != ""
 }
 
 // applyPropose applies a proposal (01 §3.3 rule 1). With no current proposal
@@ -71,7 +71,7 @@ func (s *Session) applyPropose(side int, id string, b *Propose) bool {
 	} else {
 		s.propBase, s.propBaseTerms = s.propID, s.propTerms
 	}
-	s.propID, s.propTerms, s.propBy = id, terms, side
+	s.propID, s.propTerms, s.propBy = id, cloneFields(terms), side
 	if b.ValidUntil != nil {
 		s.propUntil = *b.ValidUntil
 	} else {

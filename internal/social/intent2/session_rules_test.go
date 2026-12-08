@@ -89,3 +89,42 @@ func TestMatchedAtUsesLocalClock(t *testing.T) {
 		t.Fatalf("StateAt(observed+48h) = %d, want Matched", got)
 	}
 }
+
+// Closing messages are exempt from the cap (01 §3.5).
+func TestClosingMessagesExemptFromCap(t *testing.T) {
+	h := newHarness(t)
+	h.ok(pkB, respond(), Responded)
+	h.s.counts[0] = MaxMessages // white-box
+	h.ok(pkA, withdraw, Withdrawn)
+
+	h = newHarness(t)
+	h.confirmed()
+	h.s.counts[1] = MaxMessages
+	h.ok(pkB, reveal, Confirmed)
+}
+
+func TestViewAndRevealedAreDeepCopies(t *testing.T) {
+	h := newHarness(t)
+	m := h.ok(pkB, ref("respond", `,"fields":{"tags":["a","b"]},"via":"agent"`), Responded)
+	m.Body.(*Respond).Fields["tags"].([]string)[1] = "y" // caller reuses the message
+	if got := h.s.View(1)["tags"].([]string)[1]; got != "b" {
+		t.Fatalf("session aliases the message's slice: %q", got)
+	}
+	v := h.s.View(1)
+	v["tags"].([]string)[0] = "x"
+	if got := h.s.View(1)["tags"].([]string)[0]; got != "a" {
+		t.Fatalf("View leaked internal slice: %q", got)
+	}
+}
+
+func TestProposalTermsAreDeepCopies(t *testing.T) {
+	h := newHarness(t)
+	h.ok(pkB, respond(), Responded)
+	m := h.ok(pkB, proposeTerms(`{"slots":[1,2]}`), Proposing)
+	m.Body.(*Propose).Terms["slots"].([]int64)[0] = 9
+	_, terms, _, _ := h.s.CurrentProposal()
+	terms["slots"].([]int64)[1] = 9
+	if _, got, _, _ := h.s.CurrentProposal(); got["slots"].([]int64)[0] != 1 || got["slots"].([]int64)[1] != 2 {
+		t.Fatalf("proposal terms aliased: %v", got["slots"])
+	}
+}

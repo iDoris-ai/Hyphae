@@ -206,10 +206,10 @@ Confirmed 之前 ── 超过 expires_at ──▶ Expired（当前提案过了
 3. 提案方可以在发 `propose` 的同时发一条指向它的 `accept`，对方一条 `accept` 就到 Matched，省一个来回。
 4. 同一方不能连续提两次案，要等对方还价（规则 1 的交叉裁决除外：A 的提案替换掉 B 的作废提案不算连续）。每方最多提 `proposals` 次（≤3）。
 5. 当前提案上已有 `accept` 时不能再 `disclose`；被还价作废后可以继续，仍受轮数上限约束。
-6. **Matched 不再是终态**，它只表示「两个 agent 谈妥了」。此时任何一方的人都可以拒绝（`decline`，`code=human`）。
+6. **Matched 不再是终态**，它只表示「两个 agent 谈妥了」。此时任何一方的人都可以拒绝（`decline`，通常 `code=human`；协议不检查 code，agent 也可以用 `timeout` 等收尾）。
 7. `confirm` 只在 Matched 状态有效，且必须指向促成 Matched 的那个提案。
 8. Confirmed、Declined、Withdrawn、Expired 是终态。Confirmed 之后只接受每方一条 `reveal`。
-9. Matched 后迟迟没人确认：`valid_until`（默认取 `expires_at` 和「Matched 后 48 小时」里较早的）一过即 Expired。
+9. Matched 后迟迟没人确认：`expires_at`、「Matched 后 48 小时」、被接受提案的 `valid_until`（如有）三者中最早的一个一过即 Expired。Confirmed 之后不再过期，`reveal` 没有截止时间。
 10. Matched 之前，当前提案过了它自己的 `valid_until`：只作废这个提案（连同指向它的 `accept`），会话回到「没有当前提案」，任何一方都可以重新提完整的 `terms`。
 
 ### 3.4 ID 与幂等
@@ -227,7 +227,7 @@ Confirmed 之前 ── 超过 expires_at ──▶ Expired（当前提案过了
 | 常见：一次提案 | `respond` → `disclose`+`propose`+`accept`（A）→ `accept`（B）→ 双方 `confirm` | 2 |
 | 有还价 | 再加 1–2 次 `propose` | 3–4 |
 
-每个会话每方最多 16 条协议消息，`accept` 没有单独上限，都计入这 16 条（典型用量：1 respond + 4 disclose + 3 propose + 最多 6 accept + confirm + reveal = 16，`decline` 永远允许发出，不受这个上限限制）。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
+每个会话每方最多 16 条协议消息，`accept` 没有单独上限，都计入这 16 条（典型用量：1 respond + 4 disclose + 3 propose + 最多 6 accept + confirm + reveal = 16）。收尾消息 `decline`、`withdraw`、`reveal` 不受这个上限限制：用完 16 条的一方仍然可以退出，或在 Confirmed 后交出联系方式。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
 
 ### 3.6 确定性匹配
 
