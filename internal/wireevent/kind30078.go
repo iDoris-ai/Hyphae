@@ -31,6 +31,13 @@ const (
 	// subscribe to c=MessageCategory only, never see it.
 	ControlCategory = "hyphae-ctl"
 	ControlVersion  = "1"
+
+	// IntentCategory marks an intent-protocol v2 event. A card has no p tag and
+	// d="hyphae-intent:<32 hex iid>". A message has one p tag and a d tag in
+	// the agent-message namespace. Both use v=IntentVersion.
+	IntentCategory = "hyphae-intent"
+	IntentVersion  = "2"
+	IntentDPrefix  = "hyphae-intent:"
 )
 
 // Class identifies the application schema carried by kind 30078.
@@ -42,6 +49,8 @@ const (
 	ClassMessage
 	ClassCard
 	ClassControl
+	ClassIntentCard
+	ClassIntentMsg
 )
 
 // Classify30078 classifies an event's tags. The caller must first verify that
@@ -112,6 +121,21 @@ func Classify30078(tags nostr.Tags) (Class, error) {
 		}
 		return ClassControl, nil
 
+	case IntentCategory:
+		if !hasV || v != IntentVersion {
+			return ClassUnknown, fmt.Errorf("intent event requires v=%q", IntentVersion)
+		}
+		if hasP {
+			if !isPublicKeyHex(p) || !hasD || !strings.HasPrefix(d, MessageDPrefix) || !isMessageDTag(d) {
+				return ClassUnknown, fmt.Errorf("intent message requires one hex p tag and a message d tag")
+			}
+			return ClassIntentMsg, nil
+		}
+		if !hasD || !isIntentCardD(d) {
+			return ClassUnknown, fmt.Errorf("intent card requires d=%s<32 hex> and no p tag", IntentDPrefix)
+		}
+		return ClassIntentCard, nil
+
 	default:
 		return ClassUnknown, fmt.Errorf("unknown kind 30078 c namespace %q", c)
 	}
@@ -139,6 +163,11 @@ func uniqueTagValue(tags nostr.Tags, name string) (string, bool, error) {
 func isPublicKeyHex(value string) bool {
 	decoded, err := hex.DecodeString(value)
 	return err == nil && len(decoded) == 32
+}
+
+func isIntentCardD(value string) bool {
+	suffix, ok := strings.CutPrefix(value, IntentDPrefix)
+	return ok && isHexOfLength(suffix, 16)
 }
 
 func isMessageDTag(value string) bool {
