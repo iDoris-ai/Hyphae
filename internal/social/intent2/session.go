@@ -78,7 +78,7 @@ type Session struct {
 
 // NewSession starts an Open session for a parsed intent and a responder.
 // The intent author cannot respond to their own intent; a future-dated
-// intent is deferred with ErrTooEarly.
+// intent is rejected with ErrTooEarly (nothing is stored; offer it again later).
 func NewSession(intent Message, responder string, now int64) (*Session, error) {
 	b, ok := intent.Body.(*Intent)
 	e := intent.Envelope
@@ -170,7 +170,9 @@ func (s *Session) Counts(side int) int {
 }
 
 // Apply advances the session with m. now is the trusted local time at which
-// the caller first observed m: only now can expire a session. Redelivering an
+// the caller first observed m: only now can expire a session. When re-offering
+// a buffered message, pass the time of this call, not its first observation, or
+// the Matched deadline could start before the match. Redelivering an
 // applied event ID is a no-op; nothing else is remembered, so out-of-order
 // ErrRejected/ErrTooEarly messages should be offered again.
 func (s *Session) Apply(m Message, now int64) error {
@@ -186,7 +188,9 @@ func (s *Session) Apply(m Message, now int64) error {
 	if s.state.Terminal() && !(isReveal && s.state == Confirmed) {
 		return ErrTerminal
 	}
-	if s.clockExpired(now) {
+	// Expiry applies only before Confirmed (01 §3.3 rules 8, 9): a reveal has
+	// no deadline, or one side's contact could be kept and the other's dropped.
+	if s.state != Confirmed && s.clockExpired(now) {
 		s.state = Expired
 		return ErrExpired
 	}
@@ -204,7 +208,7 @@ func (s *Session) Apply(m Message, now int64) error {
 		return ErrTooEarly
 	}
 	// Exactly expires_at is still valid; a later sender timestamp rejects only it.
-	if e.CreatedAt > s.expires {
+	if s.state != Confirmed && e.CreatedAt > s.expires {
 		return ErrExpired
 	}
 	// Everything counts toward the per-side cap (accept included), except
