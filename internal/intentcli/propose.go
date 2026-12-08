@@ -194,7 +194,10 @@ func (e *env) sendAccept(ctx context.Context, key intent2.Key, f SessionFile, se
 			return "", nil, err
 		}
 	}
-	body := map[string]any{"v": 2, "type": "accept", "intent": key.Intent, "proposal": proposalID}
+	body := map[string]any{"v": 2, "type": "accept", "intent": key.Intent}
+	if proposalID != "" { // no proposal: accepting the card itself, so the key is left out
+		body["proposal"] = proposalID
+	}
 	return e.send(ctx, key, sess, f.Peer, body)
 }
 
