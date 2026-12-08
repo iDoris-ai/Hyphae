@@ -57,7 +57,7 @@ func TestParseIntent(t *testing.T) {
 		"defaults":          nil,
 		"category charset":  {"category": `"night-out-2"`},
 		"category 32":       {"category": q(strings.Repeat("a", 32))},
-		"pv large":          {"pv": `1000000`},
+		"pv max":            {"pv": `1000`},
 		"role":              {"role": `"sell"`},
 		"role 16 with _":    {"role": q("a" + strings.Repeat("_", 15))},
 		"summary 280 runes": {"summary": q(strings.Repeat("火", 280))},
@@ -97,6 +97,12 @@ func TestParseIntent(t *testing.T) {
 		"pv negative":         {"pv": `-1`},
 		"pv missing":          {"pv": ""},
 		"pv float":            {"pv": `1.5`},
+		"pv 1001":             {"pv": `1001`},
+		"window too far":      {"window": fmt.Sprintf(`{"from":1,"to":%d}`, t0+2*MaxLifetime+1)},
+		"need empty":          {"need": `[]`},
+		"need in scalar":      {"need": `[["price","in",100]]`},
+		"need has list":       {"need": `[["method","has",["meet"]]]`},
+		"need <= list":        {"need": `[["price","<=",[1,2]]]`},
 		"role empty":          {"role": `""`},
 		"role 17":             {"role": q(strings.Repeat("a", 17))},
 		"role digit":          {"role": `"a1"`},
@@ -181,29 +187,28 @@ func TestParseIntentCanonicalValues(t *testing.T) {
 
 func TestParseReplies(t *testing.T) {
 	good := map[string]string{
-		"respond":                   ref("respond", `,"fields":{"diet":["no_spicy"],"free":[1,2]},"via":"agent"`),
-		"respond ask":               ref("respond", `,"fields":{"k":"v"},"ask":["a","b"],"via":"human"`),
-		"respond ask 8":             ref("respond", `,"fields":{"k":"v"},"ask":["a1","a2","a3","a4","a5","a6","a7","a8"],"via":"agent"`),
-		"respond 16 fields":         ref("respond", `,"fields":`+bigFields(16)+`,"via":"agent"`),
-		"disclose round 1":          ref("disclose", `,"round":1,"fields":{"k":"v"}`),
-		"disclose round 4":          ref("disclose", `,"round":4,"fields":{"k":"v"},"ask":["k2"]`),
-		"propose terms":             ref("propose", `,"terms":{"price":420000,"cur":"cny"}`),
-		"propose 16 terms":          ref("propose", `,"terms":`+bigFields(16)),
-		"propose valid_until":       ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0+100)),
-		"propose counter set":       ref("propose", `,"base":`+q(id(50))+`,"set":{"price":420000}`),
-		"propose counter unset":     ref("propose", `,"base":`+q(id(50))+`,"unset":["spot"]`),
-		"propose counter both":      ref("propose", `,"base":`+q(id(50))+`,"set":{"price":1},"unset":["spot"],"valid_until":`+fmt.Sprint(t0+100)),
-		"propose empty set + unset": ref("propose", `,"base":`+q(id(50))+`,"set":{},"unset":["spot"]`),
-		"accept":                    ref("accept", ""),
-		"accept proposal":           ref("accept", `,"proposal":`+q(id(50))),
-		"decline no code":           ref("decline", `,"code":"no_fit"`),
-		"decline all codes":         ref("decline", `,"code":"timeout"`),
-		"decline reason 280":        ref("decline", `,"code":"human","reason":`+q(strings.Repeat("不", 280))),
-		"withdraw":                  ref("withdraw", ""),
-		"confirm":                   ref("confirm", ""),
-		"confirm proposal":          ref("confirm", `,"proposal":`+q(id(50))),
-		"reveal":                    ref("reveal", `,"fields":{"contact":"微信"}`),
-		"reveal 16 fields":          ref("reveal", `,"fields":`+bigFields(16)),
+		"respond":               ref("respond", `,"fields":{"diet":["no_spicy"],"free":[1,2]},"via":"agent"`),
+		"respond ask":           ref("respond", `,"fields":{"k":"v"},"ask":["a","b"],"via":"human"`),
+		"respond ask 8":         ref("respond", `,"fields":{"k":"v"},"ask":["a1","a2","a3","a4","a5","a6","a7","a8"],"via":"agent"`),
+		"respond 16 fields":     ref("respond", `,"fields":`+bigFields(16)+`,"via":"agent"`),
+		"disclose round 1":      ref("disclose", `,"round":1,"fields":{"k":"v"}`),
+		"disclose round 4":      ref("disclose", `,"round":4,"fields":{"k":"v"},"ask":["k2"]`),
+		"propose terms":         ref("propose", `,"terms":{"price":420000,"cur":"cny"}`),
+		"propose 16 terms":      ref("propose", `,"terms":`+bigFields(16)),
+		"propose valid_until":   ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0+100)),
+		"propose counter set":   ref("propose", `,"base":`+q(id(50))+`,"set":{"price":420000}`),
+		"propose counter unset": ref("propose", `,"base":`+q(id(50))+`,"unset":["spot"]`),
+		"propose counter both":  ref("propose", `,"base":`+q(id(50))+`,"set":{"price":1},"unset":["spot"],"valid_until":`+fmt.Sprint(t0+100)),
+		"accept":                ref("accept", ""),
+		"accept proposal":       ref("accept", `,"proposal":`+q(id(50))),
+		"decline no code":       ref("decline", `,"code":"no_fit"`),
+		"decline all codes":     ref("decline", `,"code":"timeout"`),
+		"decline reason 280":    ref("decline", `,"code":"human","reason":`+q(strings.Repeat("不", 280))),
+		"withdraw":              ref("withdraw", ""),
+		"confirm":               ref("confirm", ""),
+		"confirm proposal":      ref("confirm", `,"proposal":`+q(id(50))),
+		"reveal":                ref("reveal", `,"fields":{"contact":"微信"}`),
+		"reveal 16 fields":      ref("reveal", `,"fields":`+bigFields(16)),
 	}
 	for name, c := range good {
 		m, err := Parse(env(2, pkB, t0, c))
@@ -219,48 +224,57 @@ func TestParseReplies(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		"respond no fields":          ref("respond", `,"via":"agent"`),
-		"respond empty fields":       ref("respond", `,"fields":{},"via":"agent"`),
-		"respond 17 fields":          ref("respond", `,"fields":`+bigFields(17)+`,"via":"agent"`),
-		"respond no via":             ref("respond", `,"fields":{"k":"v"}`),
-		"respond bad via":            ref("respond", `,"fields":{"k":"v"},"via":"bot"`),
-		"respond ask 9":              ref("respond", `,"fields":{"k":"v"},"ask":["a1","a2","a3","a4","a5","a6","a7","a8","a9"],"via":"agent"`),
-		"respond ask dup":            ref("respond", `,"fields":{"k":"v"},"ask":["a","a"],"via":"agent"`),
-		"respond ask bad key":        ref("respond", `,"fields":{"k":"v"},"ask":["Bad"],"via":"agent"`),
-		"respond null value":         ref("respond", `,"fields":{"k":null},"via":"agent"`),
-		"respond float value":        ref("respond", `,"fields":{"k":1.5},"via":"agent"`),
-		"disclose round 0":           ref("disclose", `,"round":0,"fields":{"k":"v"}`),
-		"disclose round 5":           ref("disclose", `,"round":5,"fields":{"k":"v"}`),
-		"disclose no round":          ref("disclose", `,"fields":{"k":"v"}`),
-		"disclose no fields":         ref("disclose", `,"round":1`),
-		"disclose with via":          ref("disclose", `,"round":1,"fields":{"k":"v"},"via":"agent"`),
-		"propose neither":            ref("propose", ``),
-		"propose empty terms":        ref("propose", `,"terms":{}`),
-		"propose terms+base":         ref("propose", `,"terms":{"k":1},"base":`+q(id(50))),
-		"propose base only":          ref("propose", `,"base":`+q(id(50))),
-		"propose base+empty":         ref("propose", `,"base":`+q(id(50))+`,"set":{},"unset":[]`),
-		"propose base short":         ref("propose", `,"base":"abc","set":{"k":1}}`),
-		"propose base uppercase":     ref("propose", `,"base":"`+strings.Repeat("A", 64)+`","set":{"k":1}}`),
-		"propose set+unset key":      ref("propose", `,"base":`+q(id(50))+`,"set":{"k":1},"unset":["k"]`),
-		"propose unset 17":           ref("propose", `,"base":`+q(id(50))+`,"unset":[`+strings.TrimSuffix(strings.Repeat(`"k",`, 17), ",")+`]`),
-		"propose unset dup":          ref("propose", `,"base":`+q(id(50))+`,"unset":["k","k"]`),
-		"propose unset bad key":      ref("propose", `,"base":`+q(id(50))+`,"unset":["Bad"]`),
-		"propose valid_until at":     ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0)),
-		"propose valid_until before": ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0-1)),
-		"accept proposal short":      ref("accept", `,"proposal":"abc"`),
-		"decline no code":            ref("decline", ""),
-		"decline bad code":           ref("decline", `,"code":"angry"`),
-		"decline reason 281":         ref("decline", `,"code":"busy","reason":`+q(strings.Repeat("不", 281))),
-		"confirm extra":              ref("confirm", `,"fields":{"k":"v"}`),
-		"reveal no fields":           ref("reveal", ""),
-		"reveal empty fields":        ref("reveal", `,"fields":{}`),
-		"withdraw extra":             ref("withdraw", `,"code":"busy"`),
-		"ref uppercase":              `{"v":2,"type":"accept","intent":"` + strings.Repeat("A", 64) + `"}`,
-		"ref short":                  `{"v":2,"type":"accept","intent":"abc"}`,
-		"ref missing":                `{"v":2,"type":"withdraw"}`,
-		"unknown type":               `{"v":2,"type":"poke","intent":"` + intentID + `"}`,
-		"version 1":                  `{"v":1,"type":"accept","intent":"` + intentID + `"}`,
-		"version 3":                  `{"v":3,"type":"accept","intent":"` + intentID + `"}`,
+		"respond no fields":           ref("respond", `,"via":"agent"`),
+		"respond empty fields":        ref("respond", `,"fields":{},"via":"agent"`),
+		"respond 17 fields":           ref("respond", `,"fields":`+bigFields(17)+`,"via":"agent"`),
+		"respond no via":              ref("respond", `,"fields":{"k":"v"}`),
+		"respond bad via":             ref("respond", `,"fields":{"k":"v"},"via":"bot"`),
+		"respond ask 9":               ref("respond", `,"fields":{"k":"v"},"ask":["a1","a2","a3","a4","a5","a6","a7","a8","a9"],"via":"agent"`),
+		"respond ask dup":             ref("respond", `,"fields":{"k":"v"},"ask":["a","a"],"via":"agent"`),
+		"respond ask bad key":         ref("respond", `,"fields":{"k":"v"},"ask":["Bad"],"via":"agent"`),
+		"respond null value":          ref("respond", `,"fields":{"k":null},"via":"agent"`),
+		"respond float value":         ref("respond", `,"fields":{"k":1.5},"via":"agent"`),
+		"disclose round 0":            ref("disclose", `,"round":0,"fields":{"k":"v"}`),
+		"disclose round 5":            ref("disclose", `,"round":5,"fields":{"k":"v"}`),
+		"disclose no round":           ref("disclose", `,"fields":{"k":"v"}`),
+		"disclose no fields":          ref("disclose", `,"round":1`),
+		"disclose with via":           ref("disclose", `,"round":1,"fields":{"k":"v"},"via":"agent"`),
+		"propose neither":             ref("propose", ``),
+		"propose empty terms":         ref("propose", `,"terms":{}`),
+		"propose terms+base":          ref("propose", `,"terms":{"k":1},"base":`+q(id(50))),
+		"propose base only":           ref("propose", `,"base":`+q(id(50))),
+		"propose base+empty":          ref("propose", `,"base":`+q(id(50))+`,"set":{},"unset":[]`),
+		"propose base short":          ref("propose", `,"base":"abc","set":{"k":1}`),
+		"propose base uppercase":      ref("propose", `,"base":"`+strings.Repeat("A", 64)+`","set":{"k":1}`),
+		"propose set+unset key":       ref("propose", `,"base":`+q(id(50))+`,"set":{"k":1},"unset":["k"]`),
+		"propose unset 17":            ref("propose", `,"base":`+q(id(50))+`,"unset":[`+unset17()+`]`),
+		"propose set 17":              ref("propose", `,"base":`+q(id(50))+`,"set":`+bigFields(17)),
+		"propose empty set + unset":   ref("propose", `,"base":`+q(id(50))+`,"set":{},"unset":["spot"]`),
+		"propose terms + empty base":  ref("propose", `,"terms":{"k":1},"base":""`),
+		"propose terms + empty unset": ref("propose", `,"terms":{"k":1},"unset":[]`),
+		"accept empty proposal":       ref("accept", `,"proposal":""`),
+		"confirm empty proposal":      ref("confirm", `,"proposal":""`),
+		"confirm proposal short":      ref("confirm", `,"proposal":"abc"`),
+		"decline no_fit reason":       ref("decline", `,"code":"no_fit","reason":"too old"`),
+		"respond ask empty":           ref("respond", `,"fields":{"k":"v"},"ask":[],"via":"agent"`),
+		"propose unset dup":           ref("propose", `,"base":`+q(id(50))+`,"unset":["k","k"]`),
+		"propose unset bad key":       ref("propose", `,"base":`+q(id(50))+`,"unset":["Bad"]`),
+		"propose valid_until at":      ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0)),
+		"propose valid_until before":  ref("propose", `,"terms":{"k":1},"valid_until":`+fmt.Sprint(t0-1)),
+		"accept proposal short":       ref("accept", `,"proposal":"abc"`),
+		"decline no code":             ref("decline", ""),
+		"decline bad code":            ref("decline", `,"code":"angry"`),
+		"decline reason 281":          ref("decline", `,"code":"busy","reason":`+q(strings.Repeat("不", 281))),
+		"confirm extra":               ref("confirm", `,"fields":{"k":"v"}`),
+		"reveal no fields":            ref("reveal", ""),
+		"reveal empty fields":         ref("reveal", `,"fields":{}`),
+		"withdraw extra":              ref("withdraw", `,"code":"busy"`),
+		"ref uppercase":               `{"v":2,"type":"accept","intent":"` + strings.Repeat("A", 64) + `"}`,
+		"ref short":                   `{"v":2,"type":"accept","intent":"abc"}`,
+		"ref missing":                 `{"v":2,"type":"withdraw"}`,
+		"unknown type":                `{"v":2,"type":"poke","intent":"` + intentID + `"}`,
+		"version 1":                   `{"v":1,"type":"accept","intent":"` + intentID + `"}`,
+		"version 3":                   `{"v":3,"type":"accept","intent":"` + intentID + `"}`,
 	}
 	for name, c := range bad {
 		if _, err := Parse(env(2, pkB, t0, c)); err == nil {
@@ -315,6 +329,40 @@ func TestScenarioExamplesParse(t *testing.T) {
 		}
 		if _, err := Parse(env(100+i, author, at, repl.Replace(b))); err != nil {
 			t.Errorf("example %d: %v\n%s", i, err, b)
+		}
+	}
+}
+
+func unset17() string {
+	keys := make([]string, 17)
+	for i := range keys {
+		keys[i] = fmt.Sprintf(`"k%02d"`, i)
+	}
+	return strings.Join(keys, ",")
+}
+
+// TestEveryReplyChecksIntentRef: each reply type rejects a missing, short or
+// uppercase intent reference (propose used to skip the check).
+func TestEveryReplyChecksIntentRef(t *testing.T) {
+	bodies := map[string]string{
+		"respond":  `,"fields":{"k":"v"},"via":"agent"`,
+		"disclose": `,"round":1,"fields":{"k":"v"}`,
+		"propose":  `,"terms":{"price":1}`,
+		"accept":   ``,
+		"decline":  `,"code":"busy"`,
+		"withdraw": ``,
+		"confirm":  ``,
+		"reveal":   `,"fields":{"k":"v"}`,
+	}
+	for typ, extra := range bodies {
+		if _, err := Parse(env(2, pkB, t0, fmt.Sprintf(`{"v":2,"type":%q,"intent":%q%s}`, typ, intentID, extra))); err != nil {
+			t.Fatalf("%s good: %v", typ, err)
+		}
+		for name, ref := range map[string]string{"missing": "", "short": `,"intent":"abc"`, "uppercase": `,"intent":"` + strings.Repeat("A", 64) + `"`} {
+			c := fmt.Sprintf(`{"v":2,"type":%q%s%s}`, typ, ref, extra)
+			if _, err := Parse(env(2, pkB, t0, c)); err == nil {
+				t.Errorf("%s with %s intent: accepted", typ, name)
+			}
 		}
 	}
 }

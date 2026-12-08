@@ -1,6 +1,7 @@
 package intent2
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	MaxTerms    = 16
 	MaxUnset    = 16
 	MaxReason   = 280
+	MaxPV       = 1000
 	MaxRound    = 4 // rounds 0..4, respond being round 0
 
 	categoryChars = "abcdefghijklmnopqrstuvwxyz0123456789-"
@@ -128,6 +130,9 @@ func Parse(e social.Envelope) (Message, error) {
 		return Message{}, fmt.Errorf("intent2: unknown type %q", h.Type)
 	}
 	b := mk()
+	if err = noEmptyOptional(e.Content); err != nil {
+		return Message{}, fmt.Errorf("intent2: %s: %w", h.Type, err)
+	}
 	if err = social.StrictUnmarshal(e.Content, b); err == nil {
 		err = b.validate(e.CreatedAt)
 	}
@@ -145,10 +150,11 @@ func (b *Intent) validate(at int64) error {
 	return errors.Join(
 		errIf(len(c) < 1 || len(c) > MaxCategory || strings.Trim(c, categoryChars) != "",
 			"category must be 1..%d characters of a-z, 0-9 and -", MaxCategory),
-		errIf(b.PV < 1, "pv must be a positive integer"),
+		errIf(b.PV < 1 || b.PV > MaxPV, "pv must be 1..%d", MaxPV),
 		errIf(b.Role != nil && !(runes(*b.Role, 1, MaxRole) && strings.Trim(*b.Role, roleChars) == ""), "role must be 1..%d of a-z and _", MaxRole),
 		errIf(!(strings.TrimSpace(b.Summary) != "" && runes(b.Summary, 1, MaxSummary)), "summary must be 1..%d characters", MaxSummary),
-		errIf(w != nil && (w.From <= 0 || w.From >= w.To), "window must satisfy 0 < from < to"),
+		errIf(w != nil && (w.From <= 0 || w.From >= w.To || w.To > at+2*MaxLifetime),
+			"window must satisfy 0 < from < to <= created_at+60 days"),
 		errIf(a != nil && !(strings.TrimSpace(*a) != "" && runes(*a, 1, MaxArea)), "area must be 1..%d characters", MaxArea),
 		errIf(g != nil && !(runes(*g, 1, MaxGeo) && strings.Trim(*g, geohashChars) == ""), "geo must be 1..%d geohash characters", MaxGeo),
 		errIf(p != nil && (p.Min < 1 || p.Min > p.Max || p.Max > MaxParty), "party must satisfy 1 <= min <= max <= %d", MaxParty),
@@ -156,6 +162,7 @@ func (b *Intent) validate(at int64) error {
 		errIf(!viaValues[b.Via], "via must be agent or human"),
 		errIf(b.Offer != nil && (len(b.Offer) < 1 || len(b.Offer) > MaxFields), "offer must have 1..%d entries", MaxFields),
 		errIf(b.Need != nil && len(b.Need) > MaxNeed, "need: at most %d triples", MaxNeed),
+		needShapes(b.Need),
 	)
 }
 
@@ -178,6 +185,10 @@ func (b *Disclose) validate(int64) error {
 }
 
 func (b *Propose) validate(at int64) error {
+	return errors.Join(b.Ref.validate(), b.shape(at))
+}
+
+func (b *Propose) shape(at int64) error {
 	// Full terms only as the opening proposal; a counter carries only changes.
 	full := b.Terms != nil && b.Base == "" && b.Set == nil && len(b.Unset) == 0
 	counter := b.Terms == nil && social.ValidHex32(b.Base)
@@ -218,7 +229,9 @@ func (b *Confirm) validate(int64) error {
 func (b *Decline) validate(int64) error {
 	return errors.Join(b.Ref.validate(),
 		errIf(!declineCodes[b.Code], "code must be one of no_fit terms human safety busy timeout"),
-		errIf(!runes(b.Reason, 0, MaxReason), "reason exceeds %d characters", MaxReason))
+		errIf(!runes(b.Reason, 0, MaxReason), "reason exceeds %d characters", MaxReason),
+		// 01 §3.2: a no_fit decline never says why (it could leak a private constraint).
+		errIf(b.Code == "no_fit" && b.Reason != "", "decline no_fit must not carry a reason"))
 }
 
 func (b *Reveal) validate(int64) error { return errors.Join(b.Ref.validate(), validFields(b.Fields)) }
@@ -246,6 +259,52 @@ func runes(s string, min, max int) bool { n := utf8.RuneCountInString(s); return
 func errIf(bad bool, format string, args ...any) error {
 	if bad {
 		return fmt.Errorf(format, args...)
+	}
+	return nil
+}
+
+// optionalKeys are the body keys that may be left out. Present, they must not
+// be empty: "proposal":"" or "base":"" would otherwise read as absent and
+// change what the message means (01 §3.3 rule 1).
+var optionalKeys = []string{"role", "area", "geo", "offer", "need", "ask", "proposal", "base", "set", "unset", "terms", "reason"}
+
+func noEmptyOptional(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	for _, k := range optionalKeys {
+		switch v, ok := top[k]; {
+		case !ok:
+		case string(v) == `""`, string(v) == `[]`, string(v) == `{}`:
+			return fmt.Errorf("%s is present but empty; leave it out instead", k)
+		}
+	}
+	return nil
+}
+
+// needShapes checks each need triple's value against its op (01 §2.4): in
+// takes a list, overlap a list or range, has / = / != a single value, and
+// <= / >= an integer or an enum name.
+func needShapes(ns Needs) error {
+	for _, n := range ns {
+		_, isList := n.Val.([]string)
+		_, isInts := n.Val.([]int64)
+		list := isList || isInts
+		_, isStr := n.Val.(string)
+		_, isInt := n.Val.(int64)
+		ok := true
+		switch n.Op {
+		case "in", "overlap":
+			ok = list
+		case "has", "=", "!=":
+			ok = !list
+		case "<=", ">=":
+			ok = isInt || isStr
+		}
+		if !ok {
+			return fmt.Errorf("need %q: value does not fit op %q", n.Key, n.Op)
+		}
 	}
 	return nil
 }
