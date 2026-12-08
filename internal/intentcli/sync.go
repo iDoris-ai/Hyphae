@@ -104,7 +104,7 @@ func syncCmd() *cli.Command {
 				case intent2.Matched:
 					if f.PreApproved != "" && f.PreApproved == sess.MatchedProposal() && !sess.Confirmed(f.Side) {
 						mid, _, err := e.send(ctx, key, sess, f.Peer,
-							map[string]any{"v": 2, "type": "confirm", "intent": id, "proposal": sess.MatchedProposal()})
+							confirmBody(id, sess.MatchedProposal()))
 						if err != nil {
 							return err
 						}
