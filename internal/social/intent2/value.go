@@ -4,10 +4,14 @@
 package intent2
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/iDoris-ai/hyphae/internal/social"
 )
 
 // Limits on field values (01 §3.1).
@@ -130,4 +134,81 @@ func NormFields(m map[string]any) (map[string]any, error) {
 		out[k] = n
 	}
 	return out, nil
+}
+
+var needOps = map[string]bool{"=": true, "!=": true, "<=": true, ">=": true, "in": true, "has": true, "overlap": true}
+
+// Values: key → value map decoded with UseNumber, canonical values.
+type Values map[string]any
+
+func (v *Values) UnmarshalJSON(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	out := make(Values, len(m))
+	for k, val := range m {
+		if !social.ValidKey(k) {
+			return fmt.Errorf("invalid key %q", k)
+		}
+		n, err := NormValue(val)
+		if err != nil {
+			return fmt.Errorf("field %q: %w", k, err)
+		}
+		out[k] = n
+	}
+	*v = out
+	return nil
+}
+
+type Window struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+type Party struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+type Need struct {
+	Key string
+	Op  string
+	Val any
+}
+
+type Needs []Need
+
+func (n *Needs) UnmarshalJSON(raw []byte) error {
+	var trips [][]json.RawMessage
+	if err := json.Unmarshal(raw, &trips); err != nil {
+		return err
+	}
+	out := make(Needs, 0, len(trips))
+	for _, trip := range trips {
+		if len(trip) != 3 {
+			return errors.New("triple must have exactly [key, op, value]")
+		}
+		var key, op string
+		if err := json.Unmarshal(trip[0], &key); err != nil || !social.ValidKey(key) {
+			return errors.New("key must be a valid key")
+		}
+		if err := json.Unmarshal(trip[1], &op); err != nil || !needOps[op] {
+			return errors.New("op must be one of = != <= >= in has overlap")
+		}
+		dec := json.NewDecoder(bytes.NewReader(trip[2]))
+		dec.UseNumber()
+		var val any
+		if err := dec.Decode(&val); err != nil {
+			return fmt.Errorf("value: %w", err)
+		}
+		norm, err := NormValue(val)
+		if err != nil {
+			return fmt.Errorf("value: %w", err)
+		}
+		out = append(out, Need{key, op, norm})
+	}
+	*n = out
+	return nil
 }

@@ -93,7 +93,11 @@ func (e Envelope) Validate() error {
 
 // ParseHeader validates the envelope and returns the body's version and type.
 // It rejects oversized, ambiguous and unknown-version bodies.
-func ParseHeader(e Envelope) (Header, error) {
+func ParseHeader(e Envelope) (Header, error) { return ParseHeaderV(e, Version) }
+
+// ParseHeaderV is ParseHeader for a specific content version, so protocol
+// packages other than the v1 one can share the envelope and shape checks.
+func ParseHeaderV(e Envelope, version int) (Header, error) {
 	if err := e.Validate(); err != nil {
 		return Header{}, err
 	}
@@ -104,7 +108,7 @@ func ParseHeader(e Envelope) (Header, error) {
 	if err := json.Unmarshal(e.Content, &h); err != nil {
 		return Header{}, fmt.Errorf("content: %w", err)
 	}
-	if h.V != Version {
+	if h.V != version {
 		return Header{}, fmt.Errorf("content: unsupported version %d", h.V)
 	}
 	if h.Type == "" {
