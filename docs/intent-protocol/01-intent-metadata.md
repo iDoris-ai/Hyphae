@@ -176,7 +176,7 @@
 
 - `offer`（卡片里）是记录中 `tier=public` 字段的 `key → val`。`need` 是 `public` 约束的三元组数组。
 - `fields` 是这一轮披露的 `key → val`，1–16 项。一方在整个会话里披露的全部内容合起来，叫这一方的**视图**。同一个 key 再次披露且值不同，后者生效，接收方记一条 `changed_claim` 警示。
-- `ask` 是想让对方下一轮给的字段 key 列表，最多 8 项。它只是请求，对方的 agent 仍按自己的阶梯决定给不给。
+- `ask` 是想让对方下一轮给的字段 key 列表，最多 8 项。它只是请求，对方的 agent 仍按自己的阶梯决定给不给。`ask` 里的 key 会让对方知道「我在意这一项」：非敏感的 `match_only` 约束可以出现在 `ask` 里（接受这点泄露），**敏感字段的 key 永远不进 `ask`**（§3.6）。
 - `via` 取 `agent` 或 `human`，说明这条是代理发的还是人亲手发的。自报，不可验证，但诚实的客户端必须如实填写：对方有权知道自己在和代理说话。
 - `propose` 的 `terms` 是完整条款（`key → val`，key 来自场景的可谈判字段）。**还价只发变化**：`base` 是上一个提案的事件 ID，`set` 是改动的项，`unset` 是去掉的 key。接收方把它套在 `base` 上得到完整条款；`base` 还没收到时按「时机未到」处理。
 - `decline.code`：`no_fit`（条件不合）、`terms`（条款谈不拢）、`human`（人决定不继续）、`safety`、`busy`、`timeout`。因为不上线的字段或敏感字段不合适而拒绝时，一律用 `no_fit`，不写 `reason`。
@@ -194,20 +194,23 @@ Open ──respond(B)──▶ Responded ──disclose 交替──▶ Disclosi
 Matched ── 双方 confirm ──▶ Confirmed ── reveal（每方一次，状态不变）
 进行中或 Matched ── 任一方 decline ──▶ Declined
 Confirmed 之前 ── A withdraw ──▶ Withdrawn
-Confirmed 之前 ── 超过 expires_at 或当前提案的 valid_until ──▶ Expired
+Confirmed 之前 ── 超过 expires_at ──▶ Expired（当前提案过了 valid_until 只作废这个提案，见规则 10）
 ```
 
 在现有规则（披露交替、最多第 0–4 轮、`respond` 之前不能 `accept`/`decline`、局外人拒绝、重复事件 ID 不改状态、只有本地时钟能让会话过期）之上，新增：
 
-1. 最新的一个 `propose` 是**当前提案**，它让之前的提案和指向它们的 `accept` 全部作废。
+1. 提案连成一条链，链尾是**当前提案**。会话里还没有当前提案时，`propose` 必须带完整的 `terms`、不带 `base`；已有当前提案时，`propose` 必须带 `base` 且等于当前提案。新提案让之前的提案和指向它们的 `accept` 全部作废。
+   - **交叉提案的裁决**（两边各自算出同一个结果）：两条提案的「前驱」相同（都没有 `base`，或 `base` 指向同一个提案），说明它们是在没看到对方的情况下同时发出的。此时**意图作者 A 的提案胜出**，B 的那条作废：先收到 B 的、后收到 A 的，用 A 的替换 B 的；先收到 A 的、后收到 B 的，B 的直接作废。作废的提案不计入 B 的提案次数，指向它的 `accept` 也作废。
+   - 其余 `base` 不等于当前提案的 `propose` 按「时机未到」处理（`ErrRejected`，可以稍后重放）。
 2. `accept` 必须指向当前提案。会话里没有任何提案时，`accept` 不带 `proposal`，表示接受公开卡片本身（这就是现有的约饭流程）。
 3. 提案方可以在发 `propose` 的同时发一条指向它的 `accept`，对方一条 `accept` 就到 Matched，省一个来回。
-4. 同一方不能连续提两次案，要等对方还价。每方最多提 `proposals` 次（≤3）。
+4. 同一方不能连续提两次案，要等对方还价（规则 1 的交叉裁决除外：A 的提案替换掉 B 的作废提案不算连续）。每方最多提 `proposals` 次（≤3）。
 5. 当前提案上已有 `accept` 时不能再 `disclose`；被还价作废后可以继续，仍受轮数上限约束。
 6. **Matched 不再是终态**，它只表示「两个 agent 谈妥了」。此时任何一方的人都可以拒绝（`decline`，`code=human`）。
 7. `confirm` 只在 Matched 状态有效，且必须指向促成 Matched 的那个提案。
 8. Confirmed、Declined、Withdrawn、Expired 是终态。Confirmed 之后只接受每方一条 `reveal`。
 9. Matched 后迟迟没人确认：`valid_until`（默认取 `expires_at` 和「Matched 后 48 小时」里较早的）一过即 Expired。
+10. Matched 之前，当前提案过了它自己的 `valid_until`：只作废这个提案（连同指向它的 `accept`），会话回到「没有当前提案」，任何一方都可以重新提完整的 `terms`。
 
 ### 3.4 ID 与幂等
 
@@ -224,7 +227,7 @@ Confirmed 之前 ── 超过 expires_at 或当前提案的 valid_until ──�
 | 常见：一次提案 | `respond` → `disclose`+`propose`+`accept`（A）→ `accept`（B）→ 双方 `confirm` | 2 |
 | 有还价 | 再加 1–2 次 `propose` | 3–4 |
 
-每个会话每方最多 16 条协议消息（1 respond + 4 disclose + 3 propose + 3 accept + confirm + reveal + decline，留余量）。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
+每个会话每方最多 16 条协议消息，`accept` 没有单独上限，都计入这 16 条（典型用量：1 respond + 4 disclose + 3 propose + 最多 6 accept + confirm + reveal = 16，`decline` 永远允许发出，不受这个上限限制）。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
 
 ### 3.6 确定性匹配
 
@@ -233,11 +236,14 @@ Confirmed 之前 ── 超过 expires_at 或当前提案的 valid_until ──�
 ```
 对 need 里的每一项（公开的和不上线的都算）：
     v = 对方视图[k]
-    v 不存在          → 未知，把 k 加进下一条消息的 ask
+    v 不存在          → 未知；k 不是敏感字段时把 k 加进下一条消息的 ask，敏感字段不问
     op(v, 约束值) 为假 → 不匹配，decline(no_fit)，结束
 全部为真后：
     分数 = round(100 × Σ(w × 命中) / Σ w)，只统计对方已给出值的 pref
-轮数用完仍有未知项 → 按 mandate：问人，或 decline(no_fit)
+轮数用完仍有未知项：
+    非敏感 → 按 mandate：问人，或 decline(no_fit)
+    敏感   → 不算不匹配，也不 decline；在最终确认里列为 unknown_need 警示（info），交给人决定，
+             与 02「协议不替人去问，留给两个人成为好友后自己聊」一致
 ```
 
 提案或接受之前再做一次**条款检查**：`terms` 里每一项都在 `mandate.limits` 之内，且不违反自己的 `need`。两步都通过，且没有 `danger` 及以上的警示，agent 才能在 `auto` 允许的范围内自己往前走。模型可以帮忙**选**提哪个条款，但能不能发由这两步检查决定。
@@ -297,6 +303,7 @@ Confirmed 之前 ── 超过 expires_at 或当前提案的 valid_until ──�
 | `inj_suspect` | caution | 对方文字像是写给 agent 的指令 |
 | `private_place` | danger | 提议的见面地点不是公共场所 |
 | `minor_suspect` | block | 有迹象表明任何一方未成年而场景要求成年 |
+| `unknown_need` | info | 轮数用完，自己的某条敏感约束仍无法判断（对方没有、也不会披露这一项），交给人决定 |
 
 ### 4.4 标准最终确认 `final_confirmation`
 
@@ -344,7 +351,7 @@ Confirmed 之前 ── 超过 expires_at 或当前提案的 valid_until ──�
 - 展示不能被折叠成「是否继续？」一个按钮：`action`、`reveals`、`warnings` 三项必须完整可见。
 - 确认只对这一次、这个提案有效，不能预先批量授权，也不能记成「以后都同意」。
 - 场景可以规定把最终确认提前到 `accept` 之前展示，并要求 `accept` 由人来做（交友是这样）。这时人的一次同意同时覆盖 `accept` 和随后的 `confirm`，前提是条款和 `reveals` 在此期间没有变化；有变化就重新问。
-- 已知限制：Hyphae 无法证明屏幕前真的有人。这道门由调用方（Agent24 的审批）把守，Hyphae 负责在没有回答对象时拒绝发送。见已定决策 6。
+- 已知限制：Hyphae 无法证明屏幕前真的有人。正式版由 passkey 的用户验证把守（已定决策 6）。**体验版的「只能在交互式终端里输入 yes」只能挡住意外的非交互调用，挡不住一个自己分配伪终端（`script`、`expect`）去输入 `yes` 的模型**；它是体验用的替身，不是人类确认的保证。
 
 ### 4.5 防提示注入
 

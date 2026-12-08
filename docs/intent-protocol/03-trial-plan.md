@@ -4,7 +4,7 @@
 
 ## 体验方式
 
-一台机器、一个 keystore 里两个身份（如 `alice`、`bob`），各自用 `--as` 扮演一方；也可以两台机器各一个身份。agent 由 Claude Code 或 Agent24 扮演：人说一句话，agent 写意图记录 JSON，调用 `hyphae intent …`。凡是要人确认的一步（发布、`confirm`、超出授权的条款），由人在终端里亲手运行命令并输入 `yes`。
+一台机器、一个 keystore 里两个身份（如 `alice`、`bob`），各自用 `--as` 扮演一方；也可以两台机器各一个身份。agent 由 Claude Code 或 Agent24 扮演：人说一句话，agent 写意图记录 JSON，调用 `hyphae intent …`。凡是要人确认的一步（发布、`confirm`、超出授权的条款），由人在终端里亲手运行命令并输入 `yes`。这道门只挡意外的非交互调用，挡不住一个自己分配伪终端去输入 `yes` 的模型；正式版换成 passkey（01 §4.4 已知限制）。
 
 ## 范围
 
@@ -25,11 +25,11 @@
 |---|---|
 | `intent publish --as A --file record.json` | 校验记录，展示发布确认，终端输入 `yes` 后发布卡片 |
 | `intent find --as B --category trade` | 列出公开卡片 |
-| `intent respond <intent> --as B --file record.json --set k=v…` | 用 B 自己的记录响应，出站字段过投影检查 |
+| `intent respond <intent> --as B --file record.json --fields k1,k2` | 用 B 自己的记录响应。`--fields` 只能从记录里**挑选** key，值一律取自记录，出站前过投影检查；要改值就改记录并重新批准 |
 | `intent disclose / propose / accept / decline / withdraw <session>` | 会话动作；`propose` 用 `--set`/`--unset` 还价；越出授权的条款拒绝 |
-| `intent sync --as X` | 从 relay 拉取会话消息并应用，打印新事件、匹配结果、警示 |
+| `intent sync --as X` | 从 relay 拉取会话消息并应用，打印新事件、匹配结果、警示；会话到了 Confirmed 而本方的 `reveal` 还没发，就在这里补发（先确认的一方靠它交出联系方式） |
 | `intent show <session>` | 状态、双方视图、匹配结果、警示、当前提案、`final_confirmation` |
-| `intent confirm <session>` | 仅限终端：展示最终确认，`yes` 加逐条勾选 danger 后发 `confirm`；双方都确认后自动发 `reveal` |
+| `intent confirm <session>` | 仅限终端：展示最终确认，`yes` 加逐条勾选 danger 后发 `confirm`；如果此时对方已经确认，就立即发 `reveal`，否则由之后的 `sync` 补发 |
 | `intent list --as X` | 本机的意图和会话 |
 
 ## 切分（每个 PR 代码 ≤300 行，测试另计）
