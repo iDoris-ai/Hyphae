@@ -193,24 +193,26 @@ Open ──respond(B)──▶ Responded ──disclose 交替──▶ Disclosi
 进行中 ── 双方 accept 同一个提案（或没有提案时双方 accept）──▶ Matched
 Matched ── 双方 confirm ──▶ Confirmed ── reveal（每方一次，状态不变）
 进行中或 Matched ── 任一方 decline ──▶ Declined
-Confirmed 之前 ── A withdraw ──▶ Withdrawn
-Confirmed 之前 ── 超过 expires_at ──▶ Expired（当前提案过了 valid_until 只作废这个提案，见规则 10）
+Confirmed 之前、A 未 confirm ── A withdraw ──▶ Withdrawn
+Confirmed 之前 ── 超过 expires_at ──▶ Expired（提案的 valid_until 只是接受期限，不让会话过期，见规则 10）
 ```
 
 在现有规则（披露交替、最多第 0–4 轮、`respond` 之前不能 `accept`/`decline`、局外人拒绝、重复事件 ID 不改状态、只有本地时钟能让会话过期）之上，新增：
 
-1. 提案连成一条链，链尾是**当前提案**。会话里还没有当前提案时，`propose` 必须带完整的 `terms`、不带 `base`；已有当前提案时，`propose` 必须带 `base` 且等于当前提案。新提案让之前的提案和指向它们的 `accept` 全部作废。
-   - **交叉提案的裁决**（两边各自算出同一个结果）：两条提案的「前驱」相同（都没有 `base`，或 `base` 指向同一个提案），说明它们是在没看到对方的情况下同时发出的。此时**意图作者 A 的提案胜出**，B 的那条作废：先收到 B 的、后收到 A 的，用 A 的替换 B 的；先收到 A 的、后收到 B 的，B 的直接作废。作废的提案不计入 B 的提案次数，指向它的 `accept` 也作废。
+1. 提案连成一条链，链尾是**当前提案**。会话里还没有当前提案时，`propose` 必须带完整的 `terms`、不带 `base`；已有当前提案时，`propose` 必须带 `base` 且等于当前提案。新提案让之前的提案和指向它们的 `accept`（以及卡片 `accept`）全部作废：作废的 `accept` 不计入消息条数，无论它在新提案之前还是之后到达都得到 `ErrVoid`，两边计数一致。
+   - **交叉提案的裁决**（两边各自算出同一个结果）：两条提案的「前驱」相同（都没有 `base`，或 `base` 指向同一个提案），说明它们是在没看到对方的情况下同时发出的。此时**意图作者 A 的提案胜出**，B 的那条作废：先收到 B 的、后收到 A 的，用 A 的替换 B 的；先收到 A 的、后收到 B 的，B 的直接作废。作废的提案和指向它的 `accept` 都不计入提案次数和 §3.5 的消息条数；两种到达顺序下都算出同样的计数，重放它们一律得到 `ErrVoid`（终局，不再重试）。
+   - 提案过了 `valid_until` 也留在链上（规则 10），所以之后到达的、前驱相同的提案仍按交叉裁决，不会因为对方的提案已过期就被当成新的开局。
    - 其余 `base` 不等于当前提案的 `propose` 按「时机未到」处理（`ErrRejected`，可以稍后重放）。
-2. `accept` 必须指向当前提案。会话里没有任何提案时，`accept` 不带 `proposal`，表示接受公开卡片本身（这就是现有的约饭流程）。
-3. 提案方可以在发 `propose` 的同时发一条指向它的 `accept`，对方一条 `accept` 就到 Matched，省一个来回。
-4. 同一方不能连续提两次案，要等对方还价（规则 1 的交叉裁决除外：A 的提案替换掉 B 的作废提案不算连续）。每方最多提 `proposals` 次（≤3）。
-5. 当前提案上已有 `accept` 时不能再 `disclose`；被还价作废后可以继续，仍受轮数上限约束。
-6. **Matched 不再是终态**，它只表示「两个 agent 谈妥了」。此时任何一方的人都可以拒绝（`decline`，`code=human`）。
+2. `accept` 必须指向当前提案。会话里从来没有过提案时，`accept` 不带 `proposal`，表示接受公开卡片本身（这就是现有的约饭流程）；一旦有过提案，就不能再接受卡片。
+3. 提案方可以在发 `propose` 的同时发一条指向它的 `accept`，对方一条 `accept` 就到 Matched，省一个来回。代价是规则 4：接受之后自己不能再提案，只能等对方接受、还价，或者 `decline`。
+4. 同一方不能连续提两次案，要等对方还价（例外：规则 1 的交叉裁决里 A 的提案替换 B 的。自己的提案过了 `valid_until` 也不能再提：它可能仍会被交叉裁决作废，自己续上的链会让两边分叉；此时等对方还价，或 `decline`）。**己方的 `accept` 还有效时（对当前提案或卡片），不能 `propose`**：对方的 `accept` 可能已在路上，若允许还价，一边会到 Matched、另一边仍在谈。每方最多提 `proposals` 次（≤3）。
+5. `disclose` 不因 `accept` 冻结，在 Matched 和 Confirmed 也照常应用（状态不变）：一条 disclose 和对方的 accept 互不知情地交叉，或因轮次未到而等待重放、直到双方都 confirm 后才轮到它时，各种到达顺序都要应用它，否则两边看到的字段不同。仍受轮数上限约束。`disclose` 只把 Responded 推进到 Disclosing，不会把 Proposing 打回去（否则 disclose 与 propose 交叉时两边状态不同）。
+6. **Matched 不再是终态**，它只表示「两个 agent 谈妥了」。此时任何一方的人都可以拒绝（`decline`，通常 `code=human`；协议不检查 code，agent 也可以用 `timeout` 等收尾）。**已经 `confirm` 的一方不能再 `decline` 或 `withdraw`**：对方的 confirm 可能已在路上，若允许反悔，一边会到 Confirmed 并交出联系方式、另一边却是 Declined。
 7. `confirm` 只在 Matched 状态有效，且必须指向促成 Matched 的那个提案。
-8. Confirmed、Declined、Withdrawn、Expired 是终态。Confirmed 之后只接受每方一条 `reveal`。
-9. Matched 后迟迟没人确认：`valid_until`（默认取 `expires_at` 和「Matched 后 48 小时」里较早的）一过即 Expired。
-10. Matched 之前，当前提案过了它自己的 `valid_until`：只作废这个提案（连同指向它的 `accept`），会话回到「没有当前提案」，任何一方都可以重新提完整的 `terms`。
+8. Confirmed、Declined、Withdrawn、Expired 是终态。Confirmed 之后只接受每方一条 `reveal`，以及迟到的 `disclose`（规则 5）。
+   - 已知限制（体验版）：`decline` 与 `withdraw` 同时发出时，先到的决定终态名，两边可能一边 Declined、一边 Withdrawn；两者都表示「没谈成」，不影响任何交付。同理，进入 Declined 或 Withdrawn 后迟到的消息一律丢弃，两边记下的计数、`accept`/`confirm` 标志、视图和当前提案可能不同；只保证两边都是「没谈成」、都没有交出联系方式。一方违反规则 4（接受对方提案后又发新的开局提案）只能在自己的客户端之外做到，结果是会话卡住到过期，不会泄露联系方式。
+9. Matched 后迟迟没人确认：`expires_at` 和「Matched 后 48 小时」中较早的一个一过即 Expired（提案的 `valid_until` 只管接受，不缩短这个期限）。Confirmed 之后不再过期，`reveal` 没有截止时间。
+10. `valid_until` 是**接受期限**，按 `accept` 的签名时间判断（不是本地时钟，所以两边判断一致）：签名时间晚于它的 `accept` 作废（`ErrVoid`）；签名时间在期限内的，晚到也有效。过期的提案仍是当前提案、仍在链上，会话不过期，对方可以以它为 `base` 还价（提案方自己不行，见规则 4）。
 
 ### 3.4 ID 与幂等
 
@@ -227,7 +229,7 @@ Confirmed 之前 ── 超过 expires_at ──▶ Expired（当前提案过了
 | 常见：一次提案 | `respond` → `disclose`+`propose`+`accept`（A）→ `accept`（B）→ 双方 `confirm` | 2 |
 | 有还价 | 再加 1–2 次 `propose` | 3–4 |
 
-每个会话每方最多 16 条协议消息，`accept` 没有单独上限，都计入这 16 条（典型用量：1 respond + 4 disclose + 3 propose + 最多 6 accept + confirm + reveal = 16，`decline` 永远允许发出，不受这个上限限制）。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
+每个会话每方最多 16 条协议消息，`accept` 没有单独上限，都计入这 16 条（典型用量：1 respond + 4 disclose + 3 propose + 最多 6 accept + confirm + reveal = 16）。交叉裁决里作废的提案和 `accept` 不计数（规则 1）。收尾消息 `decline`、`withdraw`、`reveal` 不受这个上限限制：用完 16 条的一方仍然可以退出，或在 Confirmed 后交出联系方式。超过的一律拒绝。到上限还没谈拢，agent 以 `decline(terms)` 收尾并向人汇报，不无限磨。
 
 ### 3.6 确定性匹配
 
