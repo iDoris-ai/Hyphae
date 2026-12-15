@@ -20,7 +20,7 @@ func NewCmd() *cli.Command {
 		Name:  "intent",
 		Usage: "EXPERIMENTAL intent protocol v2 (trial): publish intents, negotiate sessions, confirm, reveal",
 		Commands: []*cli.Command{
-			publishCmd(), findCmd(), respondCmd(), discloseCmd(), proposeCmd(), acceptCmd(), declineCmd(), withdrawCmd(), showCmd(), listCmd(),
+			publishCmd(), findCmd(), respondCmd(), discloseCmd(), proposeCmd(), acceptCmd(), declineCmd(), withdrawCmd(), syncCmd(), showCmd(), confirmCmd(), listCmd(),
 		},
 	}
 }
