@@ -56,12 +56,53 @@ func TestConfirmOncePerSide(t *testing.T) {
 	h.bad(pkA, t0+10, confirmNoProp, ErrRejected)
 }
 
-// Rule 5: no disclose once there is an accept.
-func TestNoDiscloseAfterAccept(t *testing.T) {
+// Grok pre-review: a disclose crossing the other side's accept applies in
+// both orders (rule 5 no longer freezes disclosure).
+func TestDiscloseCrossingAcceptCommutes(t *testing.T) {
+	respondM := parseMsg(t, 2, pkB, t0+1, respond())
+	accB := parseMsg(t, 3, pkB, t0+3, acceptNoProp)
+	d := parseMsg(t, 4, pkA, t0+3, disclose(1, `"budget":1`))
+	for _, order := range [][]Message{{respondM, accB, d}, {respondM, d, accB}} {
+		s := newSession(t)
+		for _, m := range order {
+			if err := s.Apply(m, t0+5); err != nil {
+				t.Fatalf("apply %s: %v", m.Type, err)
+			}
+		}
+		if s.View(0)["budget"] != int64(1) || s.Counts(0) != 1 || !s.accepted[1] || s.State() != Disclosing {
+			t.Fatalf("view %v counts %d accepted %v state %d", s.View(0), s.Counts(0), s.accepted, s.State())
+		}
+	}
+}
+
+// Grok pre-review: a side that confirmed cannot decline or withdraw, so the
+// other side's confirm decides Confirmed in every order.
+func TestConfirmedSideCannotBackOut(t *testing.T) {
+	respondM := parseMsg(t, 2, pkB, t0+1, respond())
+	accB := parseMsg(t, 3, pkB, t0+2, acceptNoProp)
+	accA := parseMsg(t, 4, pkA, t0+3, acceptNoProp)
+	confA := parseMsg(t, 5, pkA, t0+10, confirmNoProp)
+	confB := parseMsg(t, 6, pkB, t0+10, confirmNoProp)
+	for _, cancel := range []string{declineMsg(`,"code":"human"`), withdraw} {
+		back := parseMsg(t, 7, pkA, t0+11, cancel)
+		for _, order := range [][]Message{{confA, confB, back}, {confA, back, confB}} {
+			s := newSession(t)
+			for _, m := range append([]Message{respondM, accB, accA}, order...) {
+				_ = s.Apply(m, t0+20)
+			}
+			if s.State() != Confirmed {
+				t.Fatalf("%s: state %d, want Confirmed", back.Type, s.State())
+			}
+		}
+	}
+	// The side that has not confirmed may still decline.
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	h.ok(pkB, acceptNoProp, Responded)
-	h.bad(pkA, t0+10, disclose(1, ""), ErrRejected)
+	h.ok(pkA, acceptNoProp, Matched)
+	h.ok(pkA, confirmNoProp, Matched)
+	h.bad(pkA, t0+10, declineMsg(`,"code":"human"`), ErrRejected)
+	h.ok(pkB, declineMsg(`,"code":"human"`), Declined)
 }
 
 // §3.4: redelivering an applied event is a no-op, not an error.

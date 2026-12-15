@@ -2,19 +2,10 @@ package intent2
 
 import "maps"
 
-// voidLapsedProposal applies rule 10 lazily: before Matched, a current
-// proposal past its valid_until is voided together with its accepts, and the
-// session stays where it is with no current proposal.
-func (s *Session) voidLapsedProposal(now int64) {
-	if s.state.Terminal() || s.state == Matched {
-		return
-	}
-	if s.propID != "" && s.propUntil > 0 && now > s.propUntil {
-		s.propID, s.propTerms, s.propBy, s.propUntil = "", nil, -1, 0
-		s.propBase, s.propBaseTerms = "", nil
-		s.accepted = [2]bool{}
-	}
-}
+// lapsedAt reports whether the current proposal's valid_until is before the
+// signed time at (rule 10). It uses the signed time, not the local clock, so
+// both replicas decide alike; a lapsed proposal stays in the chain.
+func (s *Session) lapsedAt(at int64) bool { return s.propUntil > 0 && at > s.propUntil }
 
 // CurrentProposal returns the current proposal: event ID, full terms (a
 // counter already resolved), its author side, and whether there is one.
@@ -29,11 +20,13 @@ func (s *Session) CurrentProposal() (id string, terms map[string]any, by int, ok
 // intent author A's proposal wins — it replaces B's current proposal (B's
 // proposal count is refunded, accepts cleared); any other crossing proposal
 // is void and rejected without counting. Any other base mismatch is rejected
-// as "not yet" and may be replayed later. No side proposes twice in a row,
+// as "not yet" and may be replayed later. No side proposes twice in a row
+// (not even after its own proposal lapsed: a crossing could still void it), a side whose accept stands may not
+// propose at all (rule 4: the other side's accept may already be on its way),
 // each side is capped at MaxProposals, and a new proposal voids all earlier
 // accepts.
 func (s *Session) applyPropose(side int, id string, b *Propose) bool {
-	if s.state != Responded && s.state != Disclosing && s.state != Proposing {
+	if s.state != Responded && s.state != Disclosing && s.state != Proposing || s.accepted[side] {
 		return false
 	}
 	inBase := b.Base // "" for a full-terms proposal: its predecessor is the empty chain start
@@ -66,12 +59,22 @@ func (s *Session) applyPropose(side int, id string, b *Propose) bool {
 	if len(terms) < 1 || len(terms) > MaxTerms || s.propBy == side || s.propCount[side] >= MaxProposals {
 		return false
 	}
+	// Accepts of the superseded proposal (or the card) become void, exactly as
+	// if they had arrived after this proposal: no message slot used (rule 1).
+	for k := range 2 {
+		if s.accepted[k] {
+			s.unapply(k, s.acceptID[k])
+		}
+	}
 	if crossing {
-		s.propCount[s.propBy]-- // the replaced proposal does not count toward its side
+		// So does the replaced proposal: no proposal or message slot used.
+		s.propCount[s.propBy]--
+		s.unapply(s.propBy, s.propID)
 	} else {
 		s.propBase, s.propBaseTerms = s.propID, s.propTerms
 	}
 	s.propID, s.propTerms, s.propBy = id, cloneFields(terms), side
+	s.props[id] = true
 	if b.ValidUntil != nil {
 		s.propUntil = *b.ValidUntil
 	} else {
@@ -81,6 +84,13 @@ func (s *Session) applyPropose(side int, id string, b *Propose) bool {
 	s.accepted = [2]bool{}
 	s.state = Proposing
 	return true
+}
+
+// unapply turns an applied message of side into a void one.
+func (s *Session) unapply(side int, id string) {
+	delete(s.applied, id)
+	s.void[id] = true
+	s.counts[side]--
 }
 
 // resolveTerms applies a counter's set/unset to the base proposal's terms.
