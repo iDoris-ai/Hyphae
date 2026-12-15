@@ -53,6 +53,16 @@ func TestClassify30078RecognizesProfileAndMessages(t *testing.T) {
 			tags: nostr.Tags{{"c", MessageCategory}, {"v", MessageVersion}, {"p", strings.Repeat("d", 64)}},
 			want: ClassMessage,
 		},
+		{
+			name: "intent card",
+			tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"d", IntentDPrefix + strings.Repeat("a", 32)}, {"t", "meal"}, {"expiration", "10"}},
+			want: ClassIntentCard,
+		},
+		{
+			name: "intent message",
+			tags: nostr.Tags{{"p", strings.Repeat("e", 64)}, {"c", IntentCategory}, {"v", IntentVersion}, {"d", MessageDPrefix + strings.Repeat("ab", 8)}},
+			want: ClassIntentMsg,
+		},
 	}
 
 	for _, tt := range tests {
@@ -95,6 +105,13 @@ func TestClassify30078FailsClosedOnAmbiguousOrUnknownTags(t *testing.T) {
 		{name: "card with message version", tags: nostr.Tags{{"c", CardCategory}, {"d", CardCategory}, {"v", MessageVersion}}},
 		{name: "card with recipient", tags: nostr.Tags{{"c", CardCategory}, {"d", CardCategory}, {"v", CardVersion}, {"p", validP}}},
 		{name: "profile with card d", tags: nostr.Tags{{"c", ProfileCategory}, {"d", CardCategory}}},
+		{name: "intent card with recipient", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"d", IntentDPrefix + strings.Repeat("a", 32)}, {"p", validP}}},
+		{name: "intent card d too short", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"d", IntentDPrefix + strings.Repeat("a", 31)}}},
+		{name: "intent card missing d", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}}},
+		{name: "intent wrong version", tags: nostr.Tags{{"c", IntentCategory}, {"v", "1"}, {"d", IntentDPrefix + strings.Repeat("a", 32)}}},
+		{name: "intent message missing recipient", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"d", MessageDPrefix + strings.Repeat("a", 16)}}},
+		{name: "intent message with card d", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"p", validP}, {"d", IntentDPrefix + strings.Repeat("a", 32)}}},
+		{name: "intent message legacy d", tags: nostr.Tags{{"c", IntentCategory}, {"v", IntentVersion}, {"p", validP}, {"d", strings.Repeat("a", 16)}}},
 	}
 
 	for _, tt := range tests {
