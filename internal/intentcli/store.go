@@ -53,6 +53,21 @@ func SaveRecord(me string, rec, event []byte) error {
 	})
 }
 
+// SaveRecordOnly stores a record that has no published card of its own (a
+// responder's record), leaving the event index untouched.
+func SaveRecordOnly(me string, rec []byte) error {
+	var head struct {
+		IID string `json:"iid"`
+	}
+	if json.Unmarshal(rec, &head) != nil || !hexChars(head.IID, 32) {
+		return errors.New("intent store: bad iid")
+	}
+	return update(me, func(st *identityState) error {
+		st.Records[head.IID] = recordDisk{Record: json.RawMessage(rec)}
+		return nil
+	})
+}
+
 // LoadRecord reads the record saved for iid.
 func LoadRecord(me, iid string) (RecordFile, error) {
 	if !hexChars(iid, 32) {
@@ -241,4 +256,7 @@ type SessionFile struct {
 	IID              string          `json:"iid"`
 	Log              []LogEntry      `json:"log"`
 	RevealedSent     bool            `json:"revealed_sent"`
+	// PreApproved records a proposal whose human accept also covers the later
+	// confirm (01 §4.4), so sync can send confirm automatically once Matched.
+	PreApproved string `json:"pre_approved,omitempty"`
 }
