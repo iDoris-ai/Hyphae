@@ -3,7 +3,7 @@ module github.com/iDoris-ai/hyphae
 go 1.26.0
 
 require (
-	fiatjaf.com/nostr v0.0.0-20261218234439-c102cd5491ff
+	fiatjaf.com/nostr v0.0.0-20261224050349-8f05cbee13c1
 	github.com/btcsuite/btcd/btcutil v1.2.0
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.11
