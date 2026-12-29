@@ -82,7 +82,7 @@ func BuildConfirmation(in ConfirmInput) FinalConfirmation {
 		if id, t, _, ok := s.CurrentProposal(); ok {
 			propID, terms = id, t
 		} else {
-			for k, v := range s.View(0) { // A's view starts with the card offer
+			for k, v := range s.CardOffer() { // the card as published, not A's later view
 				if sc.Fields[k].Terms {
 					terms[k] = v
 				}
@@ -109,10 +109,7 @@ func BuildConfirmation(in ConfirmInput) FinalConfirmation {
 		given := maps.Clone(mine) // given = my view minus my card offer
 		maps.DeleteFunc(given, func(k string, _ any) bool { _, isCard := card[k]; return isCard })
 		fc.Given, fc.Got = showFields(given), showFields(s.View(1-in.MySide))
-		fc.ExpiresAt = s.expires // the session clock (01 §3.3 rule 9): and Matched+48h once matched
-		if s.matchedAt > 0 {
-			fc.ExpiresAt = min(s.expires, s.matchedAt+matchedTTL)
-		}
+		fc.ExpiresAt = s.Deadline() // the session clock (01 §3.3 rule 9)
 	}
 	fc.Warnings = Warnings(WarnInput{Scenario: sc, Record: r, Role: r.Role, Session: in.Session,
 		MySide: in.MySide, Peer: in.Peer, Terms: fc.Terms, Now: in.Now, Loc: in.Loc, PeerText: in.PeerText})

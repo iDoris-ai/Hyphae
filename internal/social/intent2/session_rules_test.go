@@ -117,17 +117,21 @@ func TestRedeliveryIsNoop(t *testing.T) {
 	}
 }
 
-// Only the local clock starts the 48h Matched window, not the sender's.
-func TestMatchedAtUsesLocalClock(t *testing.T) {
+// The 48h Matched window starts at the later signed created_at of the two
+// accepts, not at the local observation: both replicas share one deadline.
+func TestMatchedAtUsesSignedAccepts(t *testing.T) {
 	h := newLongHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.ok(pkB, acceptNoProp, Responded)
+	h.ok(pkB, acceptNoProp, Responded) // signed t0+10
 	now := int64(t0 + 1000)
-	if err := h.s.Apply(h.msg(pkA, t0+10, acceptNoProp), now); err != nil || h.s.State() != Matched {
+	if err := h.s.Apply(h.msg(pkA, t0+20, acceptNoProp), now); err != nil || h.s.State() != Matched {
 		t.Fatalf("accept: %v, %d", err, h.s.State())
 	}
-	if got := h.s.StateAt(now + matchedTTL); got != Matched {
-		t.Fatalf("StateAt(observed+48h) = %d, want Matched", got)
+	if d := h.s.Deadline(); d != t0+20+matchedTTL {
+		t.Fatalf("Deadline = %d, want later accept + 48h = %d", d, t0+20+matchedTTL)
+	}
+	if got := h.s.StateAt(t0 + 20 + matchedTTL + 1); got != Expired {
+		t.Fatalf("StateAt(accept+48h+1) = %d, want Expired", got)
 	}
 }
 

@@ -207,8 +207,8 @@ func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 // Replay rebuilds the session. Entries apply in log order from each event's
 // id, author, and created_at plus Plain. The clock is local and monotone: each
 // entry runs at the latest observed_at seen so far, and a buffered entry that
-// becomes applicable runs at the time of the entry that unblocked it, so a
-// Matched deadline never starts before the match. A too-early entry is retried
+// becomes applicable runs at the time of the entry that unblocked it (the
+// Matched deadline itself comes from signed times). A too-early entry is retried
 // at the moment it stops being too early (created_at - MaxClockSkew), before
 // any later entry and up to now, the caller's clock; so the result depends on
 // now only through which too-early entries have come due. ErrRejected and

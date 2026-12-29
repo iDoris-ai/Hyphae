@@ -60,6 +60,7 @@ type Session struct {
 	round         [2]int // highest round each side sent (B's respond counts as 0)
 	accepted      [2]bool
 	acceptID      [2]string // event ID of each side's standing accept
+	acceptAt      [2]int64  // signed created_at of each side's standing accept
 	confirmed     [2]bool
 	propID        string // current proposal event ID, "" before the first one
 	propTerms     map[string]any
@@ -68,7 +69,7 @@ type Session struct {
 	propBaseTerms map[string]any // resolved terms of that predecessor
 	propUntil     int64          // current proposal's valid_until (accept deadline by signed time), 0 if none
 	propCount     [2]int
-	matchedAt     int64
+	matchedAt     int64 // the later signed created_at of the two matching accepts
 	matchedProp   string
 	view          [2]map[string]any // disclosed fields per side; A starts with the offer
 	changed       [2]map[string]bool
@@ -77,6 +78,7 @@ type Session struct {
 	applied       map[string]bool
 	void          map[string]bool // final rejections: crossing losers and superseded accepts
 	props         map[string]bool // every proposal ever current
+	card          map[string]any  // the card's offer as published
 }
 
 // NewSession starts an Open session for a parsed intent and a responder.
@@ -99,6 +101,7 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 	}
 	return &Session{
 		key: Key{e.ID, responder}, author: e.Author, expires: b.ExpiresAt,
+		card:   cloneFields(offer),
 		propBy: -1, applied: map[string]bool{e.ID: true}, void: map[string]bool{}, props: map[string]bool{},
 		view:    [2]map[string]any{offer, {}},
 		changed: [2]map[string]bool{{}, {}},
@@ -108,9 +111,8 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 func (s *Session) Key() Key     { return s.key }
 func (s *Session) State() State { return s.state }
 
-// StateAt is State, but reports Expired once the trusted clock now is past the
-// deadline (expires_at, or the earlier of it and matchedAt+48h while Matched).
-// A proposal's valid_until never expires the session (01 §3.3 rule 10).
+// StateAt is State, but reports Expired once the trusted clock now is past
+// Deadline. A proposal's valid_until never expires the session (01 §3.3 rule 10).
 func (s *Session) StateAt(now int64) State {
 	if !s.state.Terminal() && s.clockExpired(now) {
 		return Expired
@@ -119,15 +121,22 @@ func (s *Session) StateAt(now int64) State {
 }
 
 // clockExpired: only the trusted local clock can expire a session.
-func (s *Session) clockExpired(now int64) bool {
-	if now > s.expires {
-		return true
-	}
+func (s *Session) clockExpired(now int64) bool { return now > s.Deadline() }
+
+// Deadline is the effective deadline: expires_at, or while Matched the earlier
+// of it and matchedAt+48h (01 §3.3 rule 9). matchedAt is the later signed
+// created_at of the two matching accepts, which both replicas hold, so both
+// share one deadline; the local clock only decides whether it has passed.
+func (s *Session) Deadline() int64 {
 	if s.state == Matched {
-		return now > s.matchedAt+matchedTTL
+		return min(s.expires, s.matchedAt+matchedTTL)
 	}
-	return false
+	return s.expires
 }
+
+// CardOffer returns a copy of the offer of the card the session was created
+// from, as published (A's View also holds A's later disclosures).
+func (s *Session) CardOffer() map[string]any { return cloneFields(s.card) }
 
 // MatchedProposal returns the proposal ID that produced Matched ("" if none).
 func (s *Session) MatchedProposal() string { return s.matchedProp }
@@ -167,12 +176,11 @@ func (s *Session) Counts(side int) int {
 	return s.counts[side]
 }
 
-// Apply advances the session with m. now is the trusted local time at which
-// the caller first observed m: only now can expire a session. When re-offering
-// a buffered message, pass the time of this call, not its first observation, or
-// the Matched deadline could start before the match. Redelivering an
-// applied event ID is a no-op; nothing else is remembered, so out-of-order
-// ErrRejected/ErrTooEarly messages should be offered again.
+// Apply advances the session with m. now is the trusted local time of this
+// call: only now can expire a session, and only once it is past Deadline.
+// Redelivering an applied event ID is a no-op and a void one returns ErrVoid;
+// nothing else is remembered, so out-of-order ErrRejected/ErrTooEarly messages
+// should be offered again.
 func (s *Session) Apply(m Message, now int64) error {
 	e := m.Envelope
 	if s.applied[e.ID] {
@@ -193,9 +201,22 @@ func (s *Session) Apply(m Message, now int64) error {
 	}
 	// Expiry applies only before Confirmed (01 §3.3 rules 8, 9): a reveal has
 	// no deadline, or one side's contact could be kept and the other's dropped.
+	// While Matched the clock does not move the state: a confirm signed by the
+	// shared deadline still applies however late it arrives, as on the other
+	// replica (rule 9); one signed after it is void below. So do a disclose
+	// (rule 5) and a reveal ("not yet" until Confirmed), or one replica could
+	// drop what the other keeps. StateAt reports Expired meanwhile; every
+	// other message is refused.
 	if s.state != Confirmed && s.clockExpired(now) {
-		s.state = Expired
-		return ErrExpired
+		if s.state != Matched {
+			s.state = Expired
+			return ErrExpired
+		}
+		switch m.Body.(type) {
+		case *Confirm, *Disclose, *Reveal:
+		default:
+			return ErrExpired
+		}
 	}
 	if m.Ref != s.key.Intent {
 		return ErrWrongIntent
@@ -256,13 +277,18 @@ func (s *Session) Apply(m Message, now int64) error {
 		case engaged && !s.accepted[side] &&
 			(s.propID != "" && b.Proposal == s.propID || s.propID == "" && b.Proposal == ""):
 			ok = true
-			s.accepted[side], s.acceptID[side] = true, e.ID
+			s.accepted[side], s.acceptID[side], s.acceptAt[side] = true, e.ID, e.CreatedAt
 			if s.accepted[1-side] {
-				s.state, s.matchedAt, s.matchedProp = Matched, now, s.propID
+				// Signed times, not the local clock: both replicas hold both
+				// accepts, so both start the 48h window at the same moment.
+				s.state, s.matchedAt, s.matchedProp = Matched, max(s.acceptAt[0], s.acceptAt[1]), s.propID
 			}
 		}
 	case *Confirm: // only in Matched, bound to the matched proposal, once per side
-		if s.state == Matched && !s.confirmed[side] &&
+		if s.state == Matched && e.CreatedAt > s.matchedAt+matchedTTL {
+			// Signed after the shared deadline: void on both replicas alike.
+			s.void[e.ID] = true
+		} else if s.state == Matched && !s.confirmed[side] &&
 			(s.matchedProp != "" && b.Proposal == s.matchedProp || s.matchedProp == "" && b.Proposal == "") {
 			ok = true
 			s.confirmed[side] = true
