@@ -183,6 +183,7 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/identities":                   {"GET": h.identityList, "POST": h.identityCreate},
 		"/v1/identities/default":           {"POST": h.identityUse},
 		"/v1/identities/import":            {"POST": h.identityImport},
+		"/v1/identities/import-legacy":     {"POST": h.identityImportLegacy},
 		"/v1/identities/{nickname}/export": {"POST": h.identityExport},
 		"/v1/contacts":                     {"GET": h.contactList, "POST": h.contactAdd},
 		"/v1/contacts/{name}":              {"PATCH": h.contactRename, "DELETE": h.contactRemove},
