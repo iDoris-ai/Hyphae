@@ -69,6 +69,10 @@ func publishCmd() *cli.Command {
 				return err
 			}
 			if card == nil {
+				at := nowFn() // the card's created_at, checked against the tombstone window
+				if rec.ExpiresAt-at <= tombstoneTTL {
+					return userErr(fmt.Errorf("expires_at must be more than %ds away: a shorter card reads as withdrawn", tombstoneTTL))
+				}
 				// Claim the iid before signing: a second publisher (or a different
 				// record under it) is refused here and nothing is signed or sent.
 				if err := ReserveIID(e.sk, raw, nowFn()); err != nil {
@@ -78,7 +82,7 @@ func publishCmd() *cli.Command {
 				if err != nil {
 					return err
 				}
-				if card, err = BuildCard(e.skHex, rec.IID, plain, rec.Category, rec.ExpiresAt, nostr.Timestamp(nowFn())); err != nil {
+				if card, err = BuildCard(e.skHex, rec.IID, plain, rec.Category, rec.ExpiresAt, nostr.Timestamp(at)); err != nil {
 					return userErr(err)
 				}
 				opened, err := OpenCard(card)

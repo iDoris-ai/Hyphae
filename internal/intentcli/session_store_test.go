@@ -480,6 +480,9 @@ func TestCreateSessionPeerLimit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	alice := nostr.Generate()
 	now := nostr.Timestamp(1_700_000_000)
+	oldNow := nowFn // only live sessions count, so the clock must be inside the card's life
+	nowFn = func() int64 { return int64(now) }
+	t.Cleanup(func() { nowFn = oldNow })
 	iid := strings.Repeat("ab", 16)
 	raw, _ := json.Marshal(savedCard(t, alice, iid, now, int64(now)+3600))
 	mk := func(peer nostr.SecretKey) SessionFile {

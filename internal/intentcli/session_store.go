@@ -64,7 +64,7 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		old, ok := st.Sessions[sessionName(key)]
 		peers := 0
 		for _, other := range st.Sessions {
-			if other.IID == f.IID && other.Side == f.Side {
+			if limit > 0 && !ok && other.IID == f.IID && other.Side == f.Side && liveSession(st, other) {
 				peers++
 			}
 		}
@@ -90,6 +90,24 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		st.Sessions[sessionName(key)] = f
 		return nil
 	})
+}
+
+// liveSession: mandate.peers counts concurrent sessions (01 §4.6), so a
+// session stops counting once Declined, Withdrawn, Expired, or Confirmed with
+// my reveal sent (or nothing of mine to reveal). One that does not replay counts.
+func liveSession(st *identityState, f SessionFile) bool {
+	s, err := Replay(f, nowFn())
+	if err != nil {
+		return true
+	}
+	switch s.StateAt(nowFn()) {
+	case intent2.Declined, intent2.Withdrawn, intent2.Expired:
+		return false
+	case intent2.Confirmed:
+		rec, err := intent2.ParseRecord(st.Records[f.IID].Record)
+		return err != nil || !f.RevealedSent && s.Revealed(f.Side) == nil && len(confirmedRevealFields(rec)) > 0
+	}
+	return true
 }
 
 // LoadSession reads the session named by key.
