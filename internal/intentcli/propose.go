@@ -114,14 +114,18 @@ func proposeCmd() *cli.Command {
 				return err
 			}
 			id, ok, err := e.send(ctx, key, sess, f.Peer, body)
-			if err != nil {
+			if loggedNotSent(err) && c.Bool("accept") {
+				return fmt.Errorf("%w; its accept was not signed: once sync has sent the proposal, run `hyphae intent accept`", err)
+			} else if err != nil {
 				return err
 			}
 			out := map[string]any{"session": sessionName(key), "message": id, "terms": full, "relays_ok": ok}
 			if c.Bool("accept") {
 				aid, aok, err := e.send(ctx, key, sess, f.Peer, map[string]any{"v": 2, "type": "accept", "intent": key.Intent, "proposal": id})
-				if err != nil {
+				if err != nil && !loggedNotSent(err) {
 					return fmt.Errorf("proposal %s was sent, but its accept failed (%w); run `hyphae intent accept` for it", id, err)
+				} else if err != nil {
+					return fmt.Errorf("proposal %s was sent; its accept: %w", id, err)
 				}
 				out["accept"] = aid
 				out["accept_relays_ok"] = aok

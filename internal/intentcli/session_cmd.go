@@ -17,8 +17,10 @@ import (
 )
 
 // send runs the mandatory outgoing pipeline: build → Parse on the locally
-// signed envelope (self-check) → the session must Apply it → Publish (≥1 relay
-// ok) → AppendEvent with the plaintext. Nothing is sent if any check fails.
+// signed envelope (self-check) → the session must Apply it → AppendOwn, which
+// checks again against the stored log under the store lock and logs it as
+// pending → Publish (≥1 relay ok) → MarkPublished. Nothing is sent if any
+// check fails; a message logged but not published is sent again by sync.
 func (e *env) send(ctx context.Context, key intent2.Key, sess *intent2.Session, peerHex string, body map[string]any) (string, []string, error) {
 	now := nowFn()
 	plain, err := json.Marshal(body)
@@ -46,17 +48,20 @@ func (e *env) send(ctx context.Context, key intent2.Key, sess *intent2.Session, 
 	if blocked, err := peerBlocked(e.meHex, peerHex); err != nil || blocked {
 		return "", nil, errors.Join(err, refuseBlocked(blocked))
 	}
+	basis := sess.AppliedIDs() // what this decision saw, before Apply changes sess
 	if err := sess.Apply(msg, now); err != nil {
 		return "", nil, userErr(fmt.Errorf("refusing to send, session rejects it: %w", err))
 	}
+	if err := AppendOwn(e.sk, key, *ev, plain, now, basis); errors.Is(err, ErrSessionChanged) || errors.Is(err, ErrWouldNotCount) {
+		return "", nil, userErr(err)
+	} else if err != nil {
+		return "", nil, err
+	}
 	ok, err := publishFn(ctx, e.relays, *ev)
 	if err != nil {
-		return "", nil, netErr(err)
+		return "", nil, netErr(fmt.Errorf("message %s is logged but no relay took it (%w); do not run this command again, `hyphae intent sync` sends it", ev.ID.Hex(), err))
 	}
-	if err := AppendEvent(e.sk, key, *ev, plain, now); err != nil {
-		// It is on the relays already: sync fetches my own messages back.
-		return "", nil, fmt.Errorf("message %s was sent but not logged (%w); run `hyphae intent sync` to recover it", ev.ID.Hex(), err)
-	}
+	_ = MarkPublished(e.sk, key, ev.ID.Hex()) // if this fails, sync republishes the same event: harmless
 	return ev.ID.Hex(), ok, nil
 }
 
@@ -245,4 +250,10 @@ func (e *env) route(msg intent2.Message, other string, mine bool) (intent2.Key, 
 		return intent2.Key{}, err
 	}
 	return key, nil
+}
+
+// loggedNotSent: send's error for a message it logged but no relay took.
+func loggedNotSent(err error) bool {
+	var ee *common.ExitError
+	return errors.As(err, &ee) && ee.Code == common.ErrCodeNetwork
 }

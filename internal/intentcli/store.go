@@ -401,6 +401,9 @@ type LogEntry struct {
 	Event      json.RawMessage `json:"event"`
 	Plain      json.RawMessage `json:"plain"`
 	ObservedAt int64           `json:"observed_at"`
+	// Pending: my own message, logged before publishing, that no relay has
+	// confirmed yet; sync publishes it again (AppendOwn).
+	Pending bool `json:"pending,omitempty"`
 }
 
 // SessionFile is one session. Responder is the second half of the session key.
