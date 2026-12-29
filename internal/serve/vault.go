@@ -16,7 +16,8 @@ import (
 	"github.com/iDoris-ai/hyphae/pkg/types"
 )
 
-const maxPasswordLen = 1024
+// maxPasswordLen is the CLI limit for a password or passphrase stdin line.
+const maxPasswordLen = 4096
 
 // vault holds the unlocked keystore and its password in memory. mu guards ks
 // and password; status is a lock-free copy for /health, which must not wait

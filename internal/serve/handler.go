@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/pkg/types"
@@ -138,7 +140,7 @@ func (h *handler) unlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Password == "" || len(body.Password) > maxPasswordLen {
-		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "password must be 1 to 1024 bytes")
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "password must be 1 to 4096 bytes")
 		return
 	}
 	if status, code, msg := h.vault.unlock(body.Password); status != http.StatusOK {
@@ -174,14 +176,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // routes maps /v1 paths to handlers by method; each answers like the CLI --json.
 func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 	return map[string]map[string]http.HandlerFunc{
-		"/v1/contract":           {"GET": h.contract},
-		"/v1/relays":             {"GET": h.relayList, "PUT": h.relaySet},
-		"/v1/relays/info":        {"GET": h.relayInfo},
-		"/v1/unlock":             {"POST": h.unlock},
-		"/v1/identities":         {"GET": h.identityList, "POST": h.identityCreate},
-		"/v1/identities/default": {"POST": h.identityUse},
-		"/v1/contacts":           {"GET": h.contactList, "POST": h.contactAdd},
-		"/v1/contacts/{name}":    {"PATCH": h.contactRename, "DELETE": h.contactRemove},
+		"/v1/contract":                     {"GET": h.contract},
+		"/v1/relays":                       {"GET": h.relayList, "PUT": h.relaySet},
+		"/v1/relays/info":                  {"GET": h.relayInfo},
+		"/v1/unlock":                       {"POST": h.unlock},
+		"/v1/identities":                   {"GET": h.identityList, "POST": h.identityCreate},
+		"/v1/identities/default":           {"POST": h.identityUse},
+		"/v1/identities/import":            {"POST": h.identityImport},
+		"/v1/identities/{nickname}/export": {"POST": h.identityExport},
+		"/v1/contacts":                     {"GET": h.contactList, "POST": h.contactAdd},
+		"/v1/contacts/{name}":              {"PATCH": h.contactRename, "DELETE": h.contactRemove},
 
 		// groups.go
 		"/v1/groups":                     {"GET": h.groupList, "POST": h.groupCreate},
@@ -276,4 +280,116 @@ func (h *handler) identityUse(w http.ResponseWriter, r *http.Request) {
 	h.vault.withDisk(w, func(ks *types.KeyStore) { // needs no secret key, like the CLI
 		reply(w)(identity.UseIdentityData(ks, body.Nickname))
 	})
+}
+
+// kdfSlot bounds concurrent NIP-49 scrypt runs (up to ~512 MiB each) and
+// keeps them outside the vault lock, so a slow backup does not stall other
+// keystore requests. A request waits for it at most kdfWait, well inside the
+// server's 30 s write timeout, so it is never committed after the client
+// has been cut off.
+var (
+	kdfSlot = make(chan struct{}, 1)
+	kdfWait = 10 * time.Second
+)
+
+// withKDF runs fn in the slot and reports whether it ran; if not, it has
+// answered 503.
+func withKDF(w http.ResponseWriter, r *http.Request, fn func()) bool {
+	select {
+	case kdfSlot <- struct{}{}:
+	case <-r.Context().Done():
+		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "request canceled")
+		return false
+	case <-time.After(kdfWait):
+		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "busy with another backup; retry")
+		return false
+	}
+	defer func() { <-kdfSlot }()
+	fn()
+	return true
+}
+
+// backupPassword checks a backup passphrase like the CLI's stdin line: not
+// empty, at most 4096 bytes, no line break.
+func backupPassword(w http.ResponseWriter, pass string) bool {
+	if pass == "" || len(pass) > maxPasswordLen || strings.ContainsAny(pass, "\r\n") {
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "backup_password must be 1 to 4096 bytes on one line")
+		return false
+	}
+	return true
+}
+
+// identityImport is `identity import --ncryptsec-stdin`; the keystore
+// password comes from the vault.
+func (h *handler) identityImport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Nickname       string `json:"nickname"`
+		Ncryptsec      string `json:"ncryptsec"`
+		BackupPassword string `json:"backup_password"`
+		Default        bool   `json:"default"`
+	}
+	if !nicknameBody(w, r, &body, &body.Nickname) || !backupPassword(w, body.BackupPassword) {
+		return
+	}
+	if err := identity.ValidateNickname(body.Nickname); err != nil {
+		reply(w)(nil, common.NewExitError(common.ErrCodeUser, err))
+		return
+	}
+	// Like the CLI: cheap checks, then the keystore, then the scrypt run.
+	if err := identity.ValidateNcryptsec(body.Ncryptsec); err != nil {
+		reply(w)(nil, err)
+		return
+	}
+	unlocked := false
+	h.vault.withUnlocked(w, func(*types.KeyStore, string) { unlocked = true })
+	if !unlocked {
+		return // 423 or shutting down, already answered
+	}
+	var sk nostr.SecretKey
+	var err error
+	if !withKDF(w, r, func() { sk, err = identity.DecryptNcryptsec(body.Ncryptsec, body.BackupPassword) }) {
+		return
+	}
+	if err != nil {
+		reply(w)(nil, err)
+		return
+	}
+	h.vault.withUnlocked(w, func(ks *types.KeyStore, password string) {
+		reply(w)(identity.ImportKeyView(ks, body.Nickname, password, sk, body.Default))
+	})
+}
+
+// identityExport is `identity export --format ncryptsec`; the keystore
+// password comes from the vault, never from the request.
+func (h *handler) identityExport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BackupPassword string `json:"backup_password"`
+	}
+	if !decodeJSON(w, r, &body) || !backupPassword(w, body.BackupPassword) {
+		return
+	}
+	var id *types.Identity
+	var nsec string
+	var err error
+	ok := false
+	h.vault.withUnlocked(w, func(ks *types.KeyStore, _ string) {
+		ok = true
+		id, nsec, err = identity.ExportKey(ks, r.PathValue("nickname"))
+	})
+	if !ok {
+		return // 423 or shutting down, already answered
+	}
+	if err != nil {
+		reply(w)(nil, err)
+		return
+	}
+	var secret string
+	if !withKDF(w, r, func() { secret, err = identity.EncryptBackup(nsec, body.BackupPassword) }) {
+		return
+	}
+	if err != nil {
+		reply(w)(nil, err)
+		return
+	}
+	reply(w)(map[string]any{"nickname": id.Nickname, "npub": id.Npub, "ncryptsec": secret}, nil)
 }
