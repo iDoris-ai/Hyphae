@@ -3,11 +3,14 @@ package serve
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/internal/messaging"
+	"github.com/iDoris-ai/hyphae/internal/relay"
+	"github.com/iDoris-ai/hyphae/internal/relayconfig"
 	"github.com/iDoris-ai/hyphae/internal/storage"
 	"github.com/iDoris-ai/hyphae/pkg/types"
 )
@@ -129,4 +132,75 @@ func TestConversationEndpoint(t *testing.T) {
 	if _, body := call(t, h, "GET", "/v1/history/conversation?with=bob&limit=2", "", "", ""); body != cliData(t, want) {
 		t.Fatalf("shape differs from the CLI: %s", body)
 	}
+}
+
+// useRelay points the data directory at an in-process relay.
+func useRelay(t *testing.T) string {
+	t.Helper()
+	handler, cleanup, err := relay.New(relay.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(func() { srv.Close(); cleanup() })
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	r, err := relayconfig.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Set([]string{url}); err != nil {
+		t.Fatal(err)
+	}
+	return url
+}
+
+func TestSendEndpoint(t *testing.T) {
+	const ct = "application/json"
+	runMessageCases(t, []apiCase{
+		{name: "locked", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi"}`, locked: true, status: 423, want: `"keystore_locked"`},
+		{name: "content type", method: "POST", path: "/v1/messages", body: `{"to":"bob","content":"hi"}`, status: 415, want: `"user_error"`},
+		{name: "unknown field", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi","from":"alice"}`, status: 400, want: `"user_error"`},
+		{name: "no recipient", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":" ","content":"hi"}`, status: 400, want: `recipient is required`},
+		{name: "no content", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob"}`, status: 400, want: `message content is required`},
+		{name: "unknown sender", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi","identity":"zed"}`, status: 400, want: `sender not found`},
+		{name: "unknown recipient", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"zed","content":"hi"}`, status: 400, want: `not a known nickname`},
+		{name: "no bearer", method: "POST", path: "/v1/messages", ctype: ct, auth: "-", body: `{}`, status: 401, want: `"auth_error"`},
+		{name: "method", method: "GET", path: "/v1/messages", status: 405, want: `"user_error"`},
+	})
+
+	for _, encrypt := range []string{``, `,"encrypt":false`} {
+		h, _, alice := messageHandler(t)
+		url := useRelay(t)
+		code, body := call(t, h, "POST", "/v1/messages", ct, "", `{"to":"bob","content":"hello bob","identity":"alice"`+encrypt+`}`)
+		if code != 200 {
+			t.Fatalf("send = %d %s", code, body)
+		}
+		var env struct {
+			Data map[string]any
+		}
+		if err := json.Unmarshal([]byte(body), &env); err != nil {
+			t.Fatal(err)
+		}
+		d := env.Data
+		if d["from"] != "alice" || d["to"] != "bob" || d["encrypted"] != (encrypt == "") || d["published_to"] != 1.0 || d["relay_count"] != 1.0 ||
+			d["queued_for_retry"] != false || d["history_stored"] != true || len(d) != 11 {
+			t.Fatalf("result: %s", body)
+		}
+		if relays := d["relays"].([]any); relays[0].(map[string]any)["url"] != url {
+			t.Fatalf("relays: %v", relays)
+		}
+		got, err := messaging.ConversationData(mustKeystore(t), "alice", "bob", 10)
+		if err != nil || got[0].ID != d["event_id"] || got[0].Plaintext != "hello bob" || got[0].SenderNpub != alice {
+			t.Fatalf("history: %v %+v", err, got)
+		}
+	}
+}
+
+func mustKeystore(t *testing.T) *types.KeyStore {
+	t.Helper()
+	ks, err := identity.LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
 }

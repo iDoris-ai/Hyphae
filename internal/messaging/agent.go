@@ -220,119 +220,26 @@ Example: hyphae agent msg --from alice --to bob --content "Hello!"`,
 			return err
 		}
 
-		sender, err := identity.GetIdentity(ks, c.String("from"))
-		if err != nil {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("sender not found: %w", err))
-		}
-
-		recipientNpub, err := identity.ResolveRecipient(ks, to)
-		if err != nil {
-			return common.NewExitError(common.ErrCodeUser, err)
-		}
-
-		senderSK, err := identity.GetSecretKey(ks, sender.Nickname)
-		if err != nil {
-			return common.NewExitError(common.ErrCodeAuth, fmt.Errorf("failed to load sender key (is the keystore unlocked?): %w", err))
-		}
-		recipientPK, err := common.ParsePublicKey(recipientNpub)
-		if err != nil {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("invalid recipient npub: %w", err))
-		}
-
-		isEncrypted := c.Bool("encrypt")
-		var event *nostr.Event
-		if isEncrypted {
-			event, err = BuildAgentMessageEvent(senderSK, recipientPK, content, nostr.Now())
-			if err != nil {
-				return err
-			}
-		} else {
-			compressed, err := CompressText(content)
-			if err != nil {
-				return fmt.Errorf("failed to compress message: %w", err)
-			}
-			createdAt := nostr.Now()
-			dTag, err := NewAgentMessageDTag(compressed, createdAt)
-			if err != nil {
-				return fmt.Errorf("failed to derive d tag: %w", err)
-			}
-			tags := nostr.Tags{
-				{"p", common.PubKeyToHex(recipientPK)},
-				{"c", AgentTag},
-				{"z", CompressTag},
-				{"v", AgentVersion},
-				// Kind 30078 is a NIP-01 addressable/parameterized-replaceable
-				// kind range (30000-39999): relays that follow the spec keep
-				// only the latest event per (pubkey, kind, d) coordinate. A
-				// unique per-message d (unlike profile's fixed ProfileDTag,
-				// see internal/profile/profile.go) keeps every message its own
-				// coordinate so consecutive messages from the same sender
-				// don't silently evict each other -- see CC-82 discussion.
-				{"d", dTag},
-			}
-
-			event = &nostr.Event{
-				CreatedAt: createdAt,
-				Kind:      AgentKind,
-				Tags:      tags,
-				Content:   compressed,
-				PubKey:    senderSK.Public(),
-			}
-			if err := ValidateAgentMessageEvent(event); err != nil {
-				return fmt.Errorf("validate outgoing message tags: %w", err)
-			}
-			if err := event.Sign(senderSK); err != nil {
-				return fmt.Errorf("failed to sign event: %w", err)
-			}
-		}
-
-		relays, err := common.ResolveRelays(c)
-		if err != nil {
-			return err
-		}
-		// Last step before queueing, so a refused or failed build spends no quota.
-		if err := ReserveStrangerSend(ks, sender.Npub, recipientNpub); err != nil {
-			return err
-		}
-		result, sendErr := sendQueuedAgentMessage(ctx, event, recipientNpub, content, sender.Nickname, to, isEncrypted, relays, 5*time.Second, StoreOutgoingMessage, enqueueOutboxEntry, publishAgentMessageRelays)
+		result, err := SendAgentMessage(ctx, ks, c.String("from"), to, content, c.Bool("encrypt"), func() ([]string, error) { return common.ResolveRelays(c) })
 		if !jsonMode {
 			printAgentMessageRelays(result.Relays)
 			if result.QueuedForRetry {
 				fmt.Println("   📝 Added to outbox for retry")
 			}
-		}
-		if result.PublishedTo > 0 {
-			if err := audit.LogAction(sender.Nickname, audit.ActionMessageSent, map[string]any{
-				"to": recipientNpub, "encrypted": isEncrypted, "event_id": event.ID.Hex(),
-			}); err != nil {
-				result.AuditError = err.Error()
-				if sendErr != nil {
-					sendErr = errors.Join(sendErr, fmt.Errorf("audit log failed: %w", err))
-				} else if !jsonMode {
-					fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", err)
-				}
+			if err == nil && result.AuditError != "" {
+				fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", result.AuditError)
 			}
 		}
-		if sendErr != nil {
-			queueState := "not queued"
-			switch {
-			case result.QueueStateUnknown:
-				queueState = "queue state unknown"
-			case result.Superseded:
-				queueState = "queue entry superseded"
-			case result.QueuedForRetry:
-				queueState = "queued for retry"
-			}
-			sendErr = fmt.Errorf("event %s; relay ACKs %d/%d; %s: %w", result.EventID, result.PublishedTo, result.RelayCount, queueState, sendErr)
-			return common.NewExitErrorWithData(common.ErrCodeOther, sendErr, result)
+		if err != nil {
+			return err
 		}
 
 		common.Emit(jsonMode, result, func() {
 			encryptionStatus := "plaintext"
-			if isEncrypted {
+			if result.Encrypted {
 				encryptionStatus = "🔒 NIP-44 encrypted"
 			}
-			fmt.Printf("📤 Message from '%s' to '%s' (%s)\n", sender.Nickname, to, encryptionStatus)
+			fmt.Printf("📤 Message from '%s' to '%s' (%s)\n", result.From, result.To, encryptionStatus)
 			fmt.Printf("   Published to %d/%d relays\n", result.PublishedTo, result.RelayCount)
 			if result.PublishedTo == 0 {
 				fmt.Println("   ⚠️  Warning: Message not published to any relay")
@@ -342,6 +249,112 @@ Example: hyphae agent msg --from alice --to bob --content "Hello!"`,
 		})
 		return nil
 	},
+}
+
+// SendAgentMessage is `agent msg` once its flags are read: it signs content
+// from identity from (the default when empty) to to, queues it, stores it in
+// history, publishes it to the relays resolveRelays gives and audits a
+// publish. A failed send returns its result as the error's data, as the CLI
+// prints it; a failed audit after a send is reported in AuditError.
+func SendAgentMessage(ctx context.Context, ks *types.KeyStore, from, to, content string, isEncrypted bool, resolveRelays func() ([]string, error)) (agentMsgResult, error) {
+	sender, err := identity.GetIdentity(ks, from)
+	if err != nil {
+		return agentMsgResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf("sender not found: %w", err))
+	}
+
+	recipientNpub, err := identity.ResolveRecipient(ks, to)
+	if err != nil {
+		return agentMsgResult{}, common.NewExitError(common.ErrCodeUser, err)
+	}
+
+	senderSK, err := identity.GetSecretKey(ks, sender.Nickname)
+	if err != nil {
+		return agentMsgResult{}, common.NewExitError(common.ErrCodeAuth, fmt.Errorf("failed to load sender key (is the keystore unlocked?): %w", err))
+	}
+	recipientPK, err := common.ParsePublicKey(recipientNpub)
+	if err != nil {
+		return agentMsgResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf("invalid recipient npub: %w", err))
+	}
+
+	var event *nostr.Event
+	if isEncrypted {
+		event, err = BuildAgentMessageEvent(senderSK, recipientPK, content, nostr.Now())
+		if err != nil {
+			return agentMsgResult{}, err
+		}
+	} else {
+		compressed, err := CompressText(content)
+		if err != nil {
+			return agentMsgResult{}, fmt.Errorf("failed to compress message: %w", err)
+		}
+		createdAt := nostr.Now()
+		dTag, err := NewAgentMessageDTag(compressed, createdAt)
+		if err != nil {
+			return agentMsgResult{}, fmt.Errorf("failed to derive d tag: %w", err)
+		}
+		tags := nostr.Tags{
+			{"p", common.PubKeyToHex(recipientPK)},
+			{"c", AgentTag},
+			{"z", CompressTag},
+			{"v", AgentVersion},
+			// Kind 30078 is a NIP-01 addressable/parameterized-replaceable
+			// kind range (30000-39999): relays that follow the spec keep
+			// only the latest event per (pubkey, kind, d) coordinate. A
+			// unique per-message d (unlike profile's fixed ProfileDTag,
+			// see internal/profile/profile.go) keeps every message its own
+			// coordinate so consecutive messages from the same sender
+			// don't silently evict each other -- see CC-82 discussion.
+			{"d", dTag},
+		}
+
+		event = &nostr.Event{
+			CreatedAt: createdAt,
+			Kind:      AgentKind,
+			Tags:      tags,
+			Content:   compressed,
+			PubKey:    senderSK.Public(),
+		}
+		if err := ValidateAgentMessageEvent(event); err != nil {
+			return agentMsgResult{}, fmt.Errorf("validate outgoing message tags: %w", err)
+		}
+		if err := event.Sign(senderSK); err != nil {
+			return agentMsgResult{}, fmt.Errorf("failed to sign event: %w", err)
+		}
+	}
+
+	relays, err := resolveRelays()
+	if err != nil {
+		return agentMsgResult{}, err
+	}
+	// Last step before queueing, so a refused or failed build spends no quota.
+	if err := ReserveStrangerSend(ks, sender.Npub, recipientNpub); err != nil {
+		return agentMsgResult{}, err
+	}
+	result, sendErr := sendQueuedAgentMessage(ctx, event, recipientNpub, content, sender.Nickname, to, isEncrypted, relays, 5*time.Second, StoreOutgoingMessage, enqueueOutboxEntry, publishAgentMessageRelays)
+	if result.PublishedTo > 0 {
+		if err := audit.LogAction(sender.Nickname, audit.ActionMessageSent, map[string]any{
+			"to": recipientNpub, "encrypted": isEncrypted, "event_id": event.ID.Hex(),
+		}); err != nil {
+			result.AuditError = err.Error()
+			if sendErr != nil {
+				sendErr = errors.Join(sendErr, fmt.Errorf("audit log failed: %w", err))
+			}
+		}
+	}
+	if sendErr != nil {
+		queueState := "not queued"
+		switch {
+		case result.QueueStateUnknown:
+			queueState = "queue state unknown"
+		case result.Superseded:
+			queueState = "queue entry superseded"
+		case result.QueuedForRetry:
+			queueState = "queued for retry"
+		}
+		sendErr = fmt.Errorf("event %s; relay ACKs %d/%d; %s: %w", result.EventID, result.PublishedTo, result.RelayCount, queueState, sendErr)
+		return result, common.NewExitErrorWithData(common.ErrCodeOther, sendErr, result)
+	}
+	return result, nil
 }
 
 func sendQueuedAgentMessage(

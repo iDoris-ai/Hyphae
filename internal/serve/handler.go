@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -43,6 +44,8 @@ type handler struct {
 	vault   *vault
 	mux     *http.ServeMux
 	root    *cli.Command // for GET /v1/contract; set by run
+
+	inflight sync.WaitGroup // requests being served; run waits for them before releasing the lock
 }
 
 // newHandler serves GET /health without auth; with a secret, every other
@@ -67,6 +70,8 @@ func newHandler(port int, secret, version string, v *vault) *handler {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.inflight.Add(1)
+	defer h.inflight.Done()
 	if r.ContentLength > maxBodyBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, common.ErrCodeUser, "request body too large")
 		return
@@ -185,6 +190,7 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/contacts":                     {"GET": h.contactList, "POST": h.contactAdd},
 		"/v1/contacts/{name}":              {"PATCH": h.contactRename, "DELETE": h.contactRemove},
 		"/v1/inbox":                        {"GET": h.inbox},
+		"/v1/messages":                     {"POST": h.send},
 		"/v1/history/conversation":         {"GET": h.conversation},
 		"/v1/identities/import":            {"POST": h.identityImport},
 		"/v1/identities/import-legacy":     {"POST": h.identityImportLegacy},

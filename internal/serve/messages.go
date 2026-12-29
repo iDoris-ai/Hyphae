@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/internal/messaging"
+	"github.com/iDoris-ai/hyphae/internal/relayconfig"
 	"github.com/iDoris-ai/hyphae/internal/storage"
 )
 
@@ -91,4 +93,46 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w)(messaging.ConversationData(ks, q.Get("identity"), q.Get("with"), int(limit)))
+}
+
+// configuredRelays is common.ResolveRelays without a --relay flag.
+func configuredRelays() ([]string, error) {
+	r, err := relayconfig.New()
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.Resolve(nil)
+	if err != nil {
+		return nil, common.NewExitError(common.ErrCodeOther, fmt.Errorf("relay configuration: %w", err))
+	}
+	return res.Relays, nil
+}
+
+// send is `agent msg`. It needs the secret key (423 while locked) but runs on
+// a copy of the keystore, so the relay publish (up to 5 s per relay) does not
+// hold up other requests.
+func (h *handler) send(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		To       string `json:"to"`
+		Content  string `json:"content"`
+		Encrypt  *bool  `json:"encrypt"`
+		Identity string `json:"identity"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	switch {
+	case strings.TrimSpace(body.To) == "":
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "recipient is required")
+		return
+	case body.Content == "":
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "message content is required")
+		return
+	}
+	ks := h.vault.unlockedCopy(w)
+	if ks == nil {
+		return
+	}
+	encrypt := body.Encrypt == nil || *body.Encrypt
+	reply(w)(messaging.SendAgentMessage(r.Context(), ks, body.Identity, body.To, body.Content, encrypt, configuredRelays))
 }

@@ -162,6 +162,26 @@ func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, 
 	v.syncLocked()
 }
 
+// unlockedCopy returns a private copy of the unlocked keystore, for work that
+// must not hold mu, such as a relay publish; else it answers like withUnlocked
+// and returns nil.
+func (v *vault) unlockedCopy(w http.ResponseWriter) (ks *types.KeyStore) {
+	v.withUnlocked(w, func(cur *types.KeyStore, _ string) {
+		disk, err := identity.LoadKeyStore()
+		if err != nil {
+			reply(w)(nil, fmt.Errorf("failed to load keystore: %w", err))
+			return
+		}
+		if !identity.KeyMatches(disk, cur) { // changed since the sync above
+			writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore is locked: the keystore password changed on disk")
+			return
+		}
+		disk.MasterKey = cur.MasterKey
+		ks = disk
+	})
+	return ks
+}
+
 // withDisk runs fn under mu on the keystore read from disk, like the CLI:
 // writes that need no secret key (default identity, contacts) work while
 // locked. The keystore flock orders them with CLI writers.
