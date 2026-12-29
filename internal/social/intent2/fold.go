@@ -36,9 +36,12 @@ import (
 // decline signed before its own confirm or a second, earlier accept that moves
 // the Matched deadline: both replicas then agree on the new state, and the
 // peer gets nothing its own confirm did not already give it. The same flip
-// follows when a client confirms without having folded its own earlier cancel
-// (two local processes racing, or a cancel published but not yet logged): the
-// argument above assumes a side's own messages are in its fold.
+// would follow if a client confirmed without having folded its own earlier
+// cancel: the argument above assumes a side's own messages are in its fold.
+// The CLI keeps that true: it logs each message before publishing it, under
+// the store lock and only if the stored fold still allows it
+// (intentcli.AppendOwn), so neither a second local process nor a crash after
+// publishing can leave one of my sent messages out of my own fold.
 func Fold(intent Message, responder string, msgs []Message, now int64) (*Session, error) {
 	s, err := NewSession(intent, responder, now)
 	if err != nil {

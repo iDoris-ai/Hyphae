@@ -89,7 +89,7 @@ func syncCmd() *cli.Command {
 			// (01 §4.4), then a pending reveal and the friend effect once
 			// Confirmed. One broken session does not stop the others.
 			complete := ownComplete && len(failed) == 0
-			revealed, confirmed, manual, errs := []string{}, []string{}, []string{}, []string{}
+			revealed, confirmed, manual, errs, republished := []string{}, []string{}, []string{}, []string{}, []string{}
 			sessions, err := ListSessions(e.sk)
 			if err != nil {
 				return err
@@ -100,6 +100,13 @@ func syncCmd() *cli.Command {
 					continue
 				}
 				key := intent2.Key{Intent: id, Responder: f.Responder}
+				if !offline { // my messages logged but not yet on any relay
+					sent, err := e.republish(ctx, key)
+					republished = append(republished, sent...)
+					if err != nil {
+						errs = append(errs, sessionName(key)+": republish: "+err.Error())
+					}
+				}
 				mid, rid, need, err := e.sweep(ctx, key, f, complete && !unlogged[key], !offline && ownComplete)
 				if need != "" {
 					manual = append(manual, sessionName(key)+": "+need)
@@ -115,7 +122,8 @@ func syncCmd() *cli.Command {
 				}
 			}
 			out := map[string]any{"sessions": reports, "revealed": revealed, "confirmed": confirmed, "confirm_needed": manual,
-				"failed_relays": append(failed, ownFailed...), "skipped": skipped, "errors": errs, "truncated": truncated}
+				"failed_relays": append(failed, ownFailed...), "skipped": skipped, "errors": errs, "truncated": truncated,
+				"republished": republished}
 			if offline { // local effects ran; nothing could be fetched or sent
 				return common.NewExitErrorWithData(common.ErrCodeNetwork, fmt.Errorf("every relay failed: %v", failed), out)
 			}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"fiatjaf.com/nostr"
@@ -252,8 +253,52 @@ func (e *env) route(msg intent2.Message, other string, mine bool) (intent2.Key, 
 	return key, nil
 }
 
+// republish sends again my logged messages of the session that no relay has
+// confirmed (a publish that failed, or a crash between AppendOwn and
+// publish), as long as they still count in the current fold and the peer is
+// not blocked; the others stay pending. The same signed event goes out, so a
+// relay that already has it changes nothing.
+func (e *env) republish(ctx context.Context, key intent2.Key) (sent []string, err error) {
+	f, sess, err := loadSessionState(e.sk, key)
+	if err != nil || !hasPending(f, nil) {
+		return nil, err
+	}
+	if blocked, err := peerBlocked(e.meHex, f.Peer); err != nil || blocked {
+		return nil, errors.Join(err, refuseBlocked(blocked))
+	}
+	counts := sess.AppliedIDs()
+	for _, ent := range f.Log {
+		var ev nostr.Event
+		if !ent.Pending {
+			continue
+		} else if json.Unmarshal(ent.Event, &ev) != nil {
+			err = errors.Join(err, errors.New("a pending message is unreadable"))
+		} else if !slices.Contains(counts, ev.ID.Hex()) {
+			continue // no longer counts: never sent
+		} else if _, perr := publishFn(ctx, e.relays, ev); perr != nil {
+			err = errors.Join(err, netErr(fmt.Errorf("message %s: %w", ev.ID.Hex(), perr)))
+		} else if merr := MarkPublished(e.sk, key, ev.ID.Hex()); merr != nil {
+			err = errors.Join(err, merr)
+		} else {
+			sent = append(sent, ev.ID.Hex())
+		}
+	}
+	return sent, err
+}
+
 // loggedNotSent: send's error for a message it logged but no relay took.
 func loggedNotSent(err error) bool {
 	var ee *common.ExitError
 	return errors.As(err, &ee) && ee.Code == common.ErrCodeNetwork
+}
+
+// hasPending: the log holds a pending message of mine (one in counts, when
+// counts is not nil).
+func hasPending(f SessionFile, counts []string) bool {
+	for _, ent := range f.Log {
+		if id, err := rawEventID(ent.Event); err == nil && ent.Pending && (counts == nil || slices.Contains(counts, id)) {
+			return true
+		}
+	}
+	return false
 }
