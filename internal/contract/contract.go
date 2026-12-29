@@ -9,14 +9,15 @@ import (
 	"strings"
 
 	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/internal/social/intent2"
 	"github.com/urfave/cli/v3"
 )
 
 // ContractVersion is "major.minor". Removing, renaming or changing the
 // semantics of a command, flag, error code or `hyphae contract` output key
-// bumps major; only ADDING a subcommand, flag or error code bumps minor. This is
+// bumps major; only ADDING a subcommand, flag, error code or output key bumps minor. This is
 // a release policy for maintainers; no code enforces it.
-const ContractVersion = "1.4"
+const ContractVersion = "1.5"
 
 // provides is the capability table; keep sorted.
 var provides = []string{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}
@@ -39,6 +40,9 @@ type contractData struct {
 	GlobalFlags     []string        `json:"global_flags"`
 	Commands        []commandInfo   `json:"commands"`
 	ErrorCodes      []errorCodeInfo `json:"error_codes"`
+	// IntentScenarios are the (category, pv) pairs `hyphae intent` supports.
+	// EXPERIMENTAL like the intent trial itself (docs/intent-protocol/03, T7).
+	IntentScenarios []intent2.ScenarioID `json:"intent_scenarios"`
 }
 
 // Cmd is `hyphae contract`.
@@ -57,6 +61,9 @@ var Cmd = &cli.Command{
 			for _, e := range d.ErrorCodes {
 				fmt.Printf("  error %s -> exit %d\n", e.Code, e.Exit)
 			}
+			for _, s := range d.IntentScenarios {
+				fmt.Printf("  intent scenario (experimental) %s pv %d\n", s.Category, s.PV)
+			}
 		})
 		return nil
 	},
@@ -71,6 +78,7 @@ func buildContract(root *cli.Command) contractData {
 	return contractData{
 		Name: "hyphae-cli", ContractVersion: ContractVersion, BinaryVersion: root.Version,
 		Provides: provides, GlobalFlags: globalFlagNames(root), Commands: walk(root), ErrorCodes: codes,
+		IntentScenarios: intent2.Supported(),
 	}
 }
 

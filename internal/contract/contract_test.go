@@ -75,7 +75,7 @@ func decode(t *testing.T, out []byte) map[string]any {
 func TestContractShape(t *testing.T) {
 	out := run(t, testRoot(), "contract", "--json")
 	d := decode(t, out)
-	keys := []string{"binary_version", "commands", "contract_version", "error_codes", "global_flags", "name", "provides"}
+	keys := []string{"binary_version", "commands", "contract_version", "error_codes", "global_flags", "intent_scenarios", "name", "provides"}
 	var got []string
 	for k := range d {
 		got = append(got, k)
@@ -83,7 +83,7 @@ func TestContractShape(t *testing.T) {
 	if len(got) != len(keys) {
 		t.Fatalf("keys = %v", got)
 	}
-	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.4" || d["binary_version"] != "test-1" {
+	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.5" || d["binary_version"] != "test-1" {
 		t.Fatalf("scalars: %v", d)
 	}
 	if !reflect.DeepEqual(d["global_flags"], []any{"--json"}) {
@@ -91,6 +91,11 @@ func TestContractShape(t *testing.T) {
 	}
 	if !reflect.DeepEqual(d["provides"], []any{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}) {
 		t.Fatalf("provides = %v", d["provides"])
+	}
+	want := []any{map[string]any{"category": "date", "pv": 1.0}, map[string]any{"category": "meal", "pv": 1.0},
+		map[string]any{"category": "trade", "pv": 1.0}}
+	if !reflect.DeepEqual(d["intent_scenarios"], want) {
+		t.Fatalf("intent_scenarios = %v", d["intent_scenarios"])
 	}
 }
 
@@ -188,7 +193,7 @@ func TestContractDeterministicAndEnvJSON(t *testing.T) {
 		t.Fatalf("env JSON mode differs: %s", c)
 	}
 	t.Setenv("HYPHAE_OUTPUT", "")
-	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.4") {
+	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.5") {
 		t.Fatalf("human mode: %s", h)
 	}
 }
