@@ -3,8 +3,8 @@ package intentcli
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
+	"slices"
 	"sort"
 
 	"fiatjaf.com/nostr"
@@ -15,15 +15,14 @@ import (
 	"github.com/iDoris-ai/hyphae/pkg/crypto"
 )
 
-const maxPending = 64
-
-// maxAhead bounds how far past its observation an event may be dated: more is
-// not clock skew, and such an entry would hold a pending slot for that long.
-const maxAhead = 24 * 60 * 60
-
-// maxLog bounds a session log: applied, pending and dropped entries alike, so
-// a peer cannot grow the state file without limit. A var for tests.
-var maxLog = 256
+// maxLog bounds a session log per author, so a peer cannot grow the state
+// file without limit. Honest play stays far below it (16 counted messages per
+// side, plus closing ones and voided accepts). Past it the log keeps that
+// author's maxLog canonically earliest events, which is a function of the
+// received set, so replicas holding the same events still agree; only a peer
+// flooding its own session reaches it, and then only that peer's later events
+// are left out (attack-only limit). A var for tests.
+var maxLog = 128
 
 // SaveSession creates a session named by its intent event ID and responder,
 // or updates a stored one. Only AppendEvent extends a log: a stored session
@@ -79,7 +78,7 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		case !ok:
 			// intent_observed_at is frozen once stored: a card that is still
 			// too early for it (ErrTooEarly) would never replay. Save it later.
-			if _, err := replay(f, f.IntentObservedAt); err != nil {
+			if _, err := Replay(f, f.IntentObservedAt); err != nil {
 				return err
 			}
 		case old.Side != f.Side || old.Peer != f.Peer || old.IID != f.IID:
@@ -128,12 +127,11 @@ func ListSessions(sk nostr.SecretKey) ([]SessionFile, error) {
 
 // AppendEvent adds ev, an intent message between sk and the session's peer
 // (either direction), to the session log. plain must be exactly ev's decrypted
-// content and parse as a message for this session's intent, dated at most
-// maxAhead past observedAt. A repeated event ID changes nothing. Rejected
-// events stay stored, except ones that can never apply (the session is over,
-// or the event is past expires_at); the append fails once more than maxPending
-// would be pending at observedAt, or when the log is full and the event does
-// not apply.
+// content and parse as a message for this session's intent. A repeated event
+// ID changes nothing. Every other verified event is kept, also one the session
+// refuses now: Replay folds the whole set, where it may count after all. On a
+// full log the canonically last event is dropped, and if that is ev the
+// append fails (see maxLog).
 func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) error {
 	if observedAt <= 0 {
 		return errors.New("intent store: observed_at must be positive")
@@ -147,9 +145,6 @@ func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return err
-	}
-	if int64(ev.CreatedAt) > observedAt+maxAhead {
-		return errors.New("intent store: event is dated too far ahead to be clock skew")
 	}
 	ent := LogEntry{Event: raw, Plain: append(json.RawMessage(nil), plain...), ObservedAt: observedAt}
 	if msg, err := storedMessage(ent); err != nil || msg.Ref != key.Intent {
@@ -185,161 +180,68 @@ func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 				return errUnchanged
 			}
 		}
-		f.Log = append(f.Log, ent)
-		r, err := replay(f, observedAt)
-		fateErr, done := r.fates[ev.ID.Hex()]
-		switch {
-		case err != nil:
-			return err
-		case errors.Is(fateErr, intent2.ErrTerminal) || errors.Is(fateErr, intent2.ErrExpired):
-			// It can never apply; storing it would only fill the log.
-			return fmt.Errorf("intent store: event can never apply: %w", fateErr)
-		case len(r.pending) > maxPending:
-			return errors.New("intent store: pending log is full")
-		case len(f.Log) > maxLog && !(done && fateErr == nil):
-			return errors.New("intent store: session log is full")
+		f.Log = append(f.Log, ent) // arrival order: sync reports the new tail
+		last, n := len(f.Log)-1, 0 // ev's author's canonically last entry
+		for i, old := range f.Log {
+			if canon(old).Author == author {
+				n++
+				if canonicalLess(f.Log[last], old) {
+					last = i
+				}
+			}
+		}
+		if n > maxLog {
+			if last == len(f.Log)-1 {
+				return errors.New("intent store: session log is full")
+			}
+			f.Log = slices.Delete(f.Log, last, last+1)
 		}
 		st.Sessions[sessionName(key)] = f
 		return nil
 	})
 }
 
-// Replay rebuilds the session. Entries apply in log order from each event's
-// id, author, and created_at plus Plain. The clock is local and monotone: each
-// entry runs at the latest observed_at seen so far, and a buffered entry that
-// becomes applicable runs at the time of the entry that unblocked it (the
-// Matched deadline itself comes from signed times). A too-early entry is retried
-// at the moment it stops being too early (created_at - MaxClockSkew), before
-// any later entry and up to now, the caller's clock; so the result depends on
-// now only through which too-early entries have come due. ErrRejected and
-// ErrTooEarly stay pending and are retried after each later success until a
-// pass makes no progress. ErrVoid and any other error are dropped.
-func Replay(f SessionFile, now int64) (*intent2.Session, []LogEntry, error) {
-	r, err := replay(f, now)
-	if err != nil {
-		return nil, nil, err
-	}
-	return r.s, r.pending, nil
-}
-
-type replayed struct {
-	s       *intent2.Session
-	pending []LogEntry
-	fates   map[string]error // event ID -> nil if applied, else why it was dropped
-}
-
-func replay(f SessionFile, now int64) (replayed, error) {
-	r := replayed{fates: map[string]error{}}
+// Replay rebuilds the session: intent2.Fold over every logged message, in
+// canonical order whatever the log order. An entry that no longer parses is
+// skipped. now is the caller's clock (see Fold).
+func Replay(f SessionFile, now int64) (*intent2.Session, error) {
 	_, env, err := openRawCard(f.Intent)
 	if err != nil {
-		return r, err
+		return nil, err
 	}
 	msg, err := intent2.Parse(env)
 	if err != nil {
-		return r, err
+		return nil, err
 	}
 	who, err := responderOf(f, env.Author)
 	if err != nil {
-		return r, err
+		return nil, err
 	}
 	if f.IntentObservedAt <= 0 {
-		return r, errors.New("intent store: missing intent observed_at")
+		return nil, errors.New("intent store: missing intent observed_at")
 	}
-	s, err := intent2.NewSession(msg, who, f.IntentObservedAt)
-	r.s = s
-	if err != nil {
-		return r, err
-	}
-	var wait []replayItem
-	clock := f.IntentObservedAt
+	var msgs []intent2.Message
 	for _, ent := range f.Log {
-		m, err := storedMessage(ent)
-		if err != nil {
-			continue
-		}
-		if ent.ObservedAt > clock {
-			clock = ent.ObservedAt
-			wait = drain(s, comeDue(s, wait, clock, r.fates), clock, r.fates)
-		}
-		err = s.Apply(m, clock)
-		switch fate(err) {
-		case fateOK:
-			r.fates[m.Envelope.ID] = nil
-			wait = drain(s, wait, clock, r.fates)
-		case fateRetry:
-			wait = append(wait, replayItem{ent, m, err})
-		default:
-			r.fates[m.Envelope.ID] = err
+		if m, err := storedMessage(ent); err == nil {
+			msgs = append(msgs, m)
 		}
 	}
-	wait = comeDue(s, wait, now, r.fates)
-	for _, it := range wait {
-		r.pending = append(r.pending, it.entry)
-	}
-	return r, nil
+	// Not before intent_observed_at: the card was checked then, when stored.
+	return intent2.Fold(msg, who, msgs, max(now, f.IntentObservedAt))
 }
 
-// comeDue retries too-early entries, in order, at the moment each stops being
-// too early, for every such moment before the clock reaches to.
-func comeDue(s *intent2.Session, wait []replayItem, to int64, fates map[string]error) []replayItem {
-	for {
-		at, found := to, false
-		for _, it := range wait {
-			if due := it.msg.Envelope.CreatedAt - social.MaxClockSkew; errors.Is(it.err, intent2.ErrTooEarly) && due <= at {
-				at, found = due, true
-			}
-		}
-		if !found {
-			return wait
-		}
-		wait = drain(s, wait, at, fates)
-	}
+type entryKey struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"created_at"`
+	Author    string `json:"pubkey"`
 }
 
-type replayItem struct {
-	entry LogEntry
-	msg   intent2.Message
-	err   error // the last Apply error
-}
+func canon(ent LogEntry) (k entryKey) { _ = json.Unmarshal(ent.Event, &k); return k }
 
-const (
-	fateDrop = iota
-	fateRetry
-	fateOK
-)
-
-func fate(err error) int {
-	if err == nil {
-		return fateOK
-	}
-	if errors.Is(err, intent2.ErrRejected) || errors.Is(err, intent2.ErrTooEarly) {
-		return fateRetry
-	}
-	return fateDrop
-}
-
-func drain(s *intent2.Session, wait []replayItem, now int64, fates map[string]error) []replayItem {
-	for pass, n := 0, len(wait)+1; pass < n; pass++ {
-		progress := false
-		kept := make([]replayItem, 0, len(wait))
-		for _, it := range wait {
-			it.err = s.Apply(it.msg, now)
-			switch fate(it.err) {
-			case fateOK:
-				progress = true
-				fates[it.msg.Envelope.ID] = nil
-			case fateRetry:
-				kept = append(kept, it)
-			default:
-				fates[it.msg.Envelope.ID] = it.err
-			}
-		}
-		wait = kept
-		if !progress {
-			break
-		}
-	}
-	return wait
+// canonicalLess orders log entries as Fold does: created_at, then event ID.
+func canonicalLess(a, b LogEntry) bool {
+	x, y := canon(a), canon(b)
+	return x.CreatedAt < y.CreatedAt || x.CreatedAt == y.CreatedAt && x.ID < y.ID
 }
 
 // storedMessage builds a protocol message from the event id, author, and

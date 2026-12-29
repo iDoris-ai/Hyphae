@@ -62,9 +62,9 @@ func TestSessionAppendAndReplay(t *testing.T) {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions %d %v", len(sessions), err)
 	}
-	s, pending, err := Replay(loaded, 1_800_000_000)
-	if err != nil || len(pending) != 0 || s.State() != intent2.Responded {
-		t.Fatalf("replay: state %v pending %d err %v", s.State(), len(pending), err)
+	s, err := Replay(loaded, 1_800_000_000)
+	if err != nil || s.State() != intent2.Responded {
+		t.Fatalf("replay: state %v err %v", s.State(), err)
 	}
 }
 
@@ -91,9 +91,9 @@ func TestReplayOutOfOrderAndVoid(t *testing.T) {
 		entry(t, acceptB, acceptBBody, now+4),
 		entry(t, respond, respondBody, now+2),
 	}
-	s, pending, err := Replay(f, 1_800_000_000)
-	if err != nil || len(pending) != 0 || s.State() != intent2.Matched {
-		t.Fatalf("out of order: state %v pending %d err %v", s.State(), len(pending), err)
+	s, err := Replay(f, 1_800_000_000)
+	if err != nil || s.State() != intent2.Matched {
+		t.Fatalf("out of order: state %v err %v", s.State(), err)
 	}
 
 	propABody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"budget":1}}`
@@ -106,57 +106,13 @@ func TestReplayOutOfOrderAndVoid(t *testing.T) {
 		entry(t, propA, propABody, now+5),
 		entry(t, propB, propBBody, now+6),
 	}
-	s, pending, err = Replay(f, 1_800_000_000)
-	if err != nil || len(pending) != 0 || s.State() != intent2.Proposing {
-		t.Fatalf("void replay: state %v pending %d err %v", s.State(), len(pending), err)
+	s, err = Replay(f, 1_800_000_000)
+	if err != nil || s.State() != intent2.Proposing {
+		t.Fatalf("void replay: state %v err %v", s.State(), err)
 	}
 	got, _, _, ok := s.CurrentProposal()
 	if !ok || got != propA.ID.Hex() {
 		t.Fatalf("current proposal %s ok %v, want %s", got, ok, propA.ID.Hex())
-	}
-}
-
-func TestPendingCap(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	alice, bob := nostr.Generate(), nostr.Generate()
-	now := nostr.Timestamp(1_700_000_000)
-	iid := strings.Repeat("ef", 16)
-	card := savedCard(t, alice, iid, now, int64(now)+3600)
-	raw, _ := json.Marshal(card)
-	me := alice
-	f := SessionFile{
-		Intent: raw, IntentObservedAt: int64(now), Side: 0,
-		Peer: bob.Public().Hex(), Responder: bob.Public().Hex(), IID: iid,
-	}
-	if err := SaveSession(me, f); err != nil {
-		t.Fatal(err)
-	}
-	key := intent2.Key{Intent: card.ID.Hex(), Responder: bob.Public().Hex()}
-	body := `{"v":2,"type":"disclose","intent":"` + card.ID.Hex() + `","round":1,"fields":{"split":"aa"}}`
-	var first nostr.Event
-	for i := 0; i < maxPending; i++ {
-		ev := mustMessage(t, bob, alice.Public(), body, now+nostr.Timestamp(i+1))
-		if i == 0 {
-			first = ev
-		}
-		if err := AppendEvent(me, key, ev, []byte(body), int64(now)+int64(i)+1); err != nil {
-			t.Fatalf("append %d: %v", i, err)
-		}
-	}
-	extra := mustMessage(t, bob, alice.Public(), body, now+maxPending+1)
-	if err := AppendEvent(me, key, extra, []byte(body), int64(now)+maxPending+1); err == nil {
-		t.Fatal("pending cap accepted another event")
-	}
-	if err := AppendEvent(me, key, first, []byte(body), int64(now)+1); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := LoadSession(me, key)
-	if err != nil || len(loaded.Log) != maxPending {
-		t.Fatalf("log len %d %v", len(loaded.Log), err)
-	}
-	if string(loaded.Log[0].Plain) != body {
-		t.Fatal("pending entry lost its plain body")
 	}
 }
 
@@ -218,9 +174,9 @@ func TestReplayMatchedClockIsSigned(t *testing.T) {
 			entry(t, mustMessage(t, alice, bob.Public(), acc, now+4), acc, now+4),
 			entry(t, mustMessage(t, bob, alice.Public(), resp, now+2), resp, late),
 		}}
-	s, pending, err := Replay(f, 1_800_000_000)
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("replay: pending %d err %v", len(pending), err)
+	s, err := Replay(f, 1_800_000_000)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if s.State() != intent2.Matched || s.Deadline() != int64(now)+4+48*3600 {
 		t.Fatalf("state %v deadline %d, want Matched until the later accept + 48h", s.State(), s.Deadline())
@@ -238,16 +194,12 @@ func TestTooEarlyAppliesWhenDue(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _ := LoadSession(alice, key)
-	if s, pending, _ := Replay(f, int64(now+1)); s.State() != intent2.Open || len(pending) != 1 {
-		t.Fatalf("too early: state %v pending %d", s.State(), len(pending))
+	if s, _ := Replay(f, int64(now+1)); s.State() != intent2.Open {
+		t.Fatalf("too early: state %v", s.State())
 	}
 	// Time passes with no new event: the caller's clock brings it due.
-	if s, pending, _ := Replay(f, int64(now+10000)); s.State() != intent2.Responded || len(pending) != 0 {
-		t.Fatalf("later: state %v pending %d", s.State(), len(pending))
-	}
-	far := mustMessage(t, bob, alice.Public(), body, now+2*86400)
-	if err := AppendEvent(alice, key, far, []byte(body), int64(now+1)); err == nil {
-		t.Fatal("event dated two days ahead stored")
+	if s, _ := Replay(f, int64(now+10000)); s.State() != intent2.Responded {
+		t.Fatalf("later: state %v", s.State())
 	}
 }
 
@@ -365,22 +317,23 @@ func TestSessionLogCap(t *testing.T) {
 	}
 }
 
-func TestNeverApplicableNotStored(t *testing.T) {
+// TestRefusedEventsAreKept: an event the session refuses now is still stored,
+// so a later fold of the whole set can use it.
+func TestRefusedEventsAreKept(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
 	withdraw := `{"v":2,"type":"withdraw","intent":"` + card.ID.Hex() + `"}`
 	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), withdraw, now+1), []byte(withdraw), int64(now+1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), withdraw, now+2), []byte(withdraw), int64(now+2)); err == nil {
-		t.Fatal("event after the session ended accepted")
+	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), withdraw, now+2), []byte(withdraw), int64(now+2)); err != nil {
+		t.Fatalf("event after the session ended: %v", err)
 	}
-	if f, _ := LoadSession(alice, key); len(f.Log) != 1 {
-		t.Fatalf("log %d, want 1", len(f.Log))
+	if f, _ := LoadSession(alice, key); len(f.Log) != 2 {
+		t.Fatalf("log %d, want 2", len(f.Log))
 	}
 }
 
-// TestRedeliveredRejectedKeepsOrder: only too-early entries move on
-// redelivery; reordering two waiting proposals would change which one wins.
+// TestRedeliveredRejectedKeepsOrder: a redelivered event ID changes nothing.
 func TestRedeliveredRejectedKeepsOrder(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
 	prop := func(price string, at nostr.Timestamp) (nostr.Event, string) {
@@ -404,22 +357,45 @@ func TestRedeliveredRejectedKeepsOrder(t *testing.T) {
 	}
 }
 
-func TestFullLogStillTakesApplyingEvent(t *testing.T) {
+// TestFullLogKeepsCanonicalEarliest: a full log keeps each author's
+// canonically earliest events whatever the arrival order, so replicas still
+// agree, and a peer's flood never pushes out my own events.
+func TestFullLogKeepsCanonicalEarliest(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
 	defer func(n int) { maxLog = n }(maxLog)
 	maxLog = 1
 	id := card.ID.Hex()
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
 	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
-	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), acc, now+1), []byte(acc), int64(now+1)); err != nil {
+	mine := mustMessage(t, alice, bob.Public(), acc, now+5)
+	early := mustMessage(t, bob, alice.Public(), acc, now+1)
+	for _, x := range []struct {
+		ev   nostr.Event
+		body string
+		ok   bool
+	}{
+		{mine, acc, true},
+		{mustMessage(t, bob, alice.Public(), resp, now+2), resp, true},
+		{early, acc, true}, // earlier: replaces bob's later entry
+		{mustMessage(t, bob, alice.Public(), resp, now+3), resp, false},
+	} {
+		if err := AppendEvent(alice, key, x.ev, []byte(x.body), int64(now+9)); (err == nil) != x.ok {
+			t.Fatalf("append %s: %v", x.body, err)
+		}
+	}
+	f, _ := LoadSession(alice, key)
+	if len(f.Log) != 2 || mustID(t, f.Log[0].Event) != mine.ID.Hex() || mustID(t, f.Log[1].Event) != early.ID.Hex() {
+		t.Fatalf("log %d entries, want mine and bob's earliest", len(f.Log))
+	}
+}
+
+func mustID(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	id, err := rawEventID(raw)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+2), []byte(resp), int64(now+2)); err != nil {
-		t.Fatalf("applying event refused by a full log: %v", err)
-	}
-	if err := AppendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+3), []byte(resp), int64(now+3)); err == nil {
-		t.Fatal("non-applying event stored past the log cap")
-	}
+	return id
 }
 
 func TestSaveSessionRejectsTooEarlyCard(t *testing.T) {
@@ -459,7 +435,7 @@ func TestTooEarlyRetriedBeforeLaterEntry(t *testing.T) {
 			entry(t, mustMessage(t, alice, bob.Public(), conf, now+1000), conf, now+10),
 			entry(t, mustMessage(t, alice, bob.Public(), wd, now+1001), wd, now+1001),
 		}}
-	s, _, err := Replay(f, 1_800_000_000)
+	s, err := Replay(f, 1_800_000_000)
 	if err != nil || s.State() != intent2.Matched || !s.Confirmed(0) {
 		t.Fatalf("state %v, A confirmed %v, err %v", s.State(), s.Confirmed(0), err)
 	}
@@ -489,12 +465,12 @@ func TestEarlyConfirmAppliesBeforeDeadline(t *testing.T) {
 			entry(t, mustMessage(t, bob, alice.Public(), conf, now+5), conf, now+5),
 		}}
 	// No new event, but the clock has passed the moment A's confirm came due.
-	if s, _, err := Replay(f, int64(now+200)); err != nil || s.State() != intent2.Confirmed {
+	if s, err := Replay(f, int64(now+200)); err != nil || s.State() != intent2.Confirmed {
 		t.Fatalf("time passed: state %v err %v, want Confirmed", s.State(), err)
 	}
 	// A's reveal arrives days later; the confirm must not be judged at that time.
 	f.Log = append(f.Log, entry(t, mustMessage(t, alice, bob.Public(), reveal, late), reveal, late))
-	s, _, err := Replay(f, int64(late))
+	s, err := Replay(f, int64(late))
 	if err != nil || s.State() != intent2.Confirmed || s.Revealed(0) == nil {
 		t.Fatalf("state %v revealed %v err %v, want Confirmed with A's reveal", s.State(), s.Revealed(0), err)
 	}
@@ -550,7 +526,74 @@ func TestDueAtExactlyNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _ := LoadSession(alice, key)
-	if s, _, _ := Replay(f, int64(now+1000-social.MaxClockSkew)); s.State() != intent2.Responded {
+	if s, _ := Replay(f, int64(now+1000-social.MaxClockSkew)); s.State() != intent2.Responded {
 		t.Fatalf("state %v at the due second, want Responded", s.State())
+	}
+}
+
+// TestAppendAnyOrderConverges: the store keeps events the session refuses
+// when they arrive (a confirm after the session ended, an in-time decline
+// observed after the deadline), so every arrival order replays to one state.
+func TestAppendAnyOrderConverges(t *testing.T) {
+	alice, bob := nostr.Generate(), nostr.Generate()
+	now := nostr.Timestamp(1_700_000_000)
+	iid := strings.Repeat("ab", 16)
+	card := mustCardExp(t, alice, iid, now, int64(now)+7*86400)
+	raw, _ := json.Marshal(card)
+	id := card.ID.Hex()
+	body := func(typ, extra string) string {
+		return `{"v":2,"type":"` + typ + `","intent":"` + id + `"` + extra + `}`
+	}
+	type ev struct {
+		ev   nostr.Event
+		body string
+	}
+	msg := func(sk nostr.SecretKey, typ, extra string, at nostr.Timestamp) ev {
+		to := bob.Public()
+		if sk == bob {
+			to = alice.Public()
+		}
+		b := body(typ, extra)
+		return ev{mustMessage(t, sk, to, b, at), b}
+	}
+	matched := []ev{msg(bob, "respond", `,"fields":{"split":"aa"},"via":"agent"`, now+1),
+		msg(bob, "accept", "", now+2), msg(alice, "accept", "", now+3)}
+	cases := []struct {
+		name string
+		evs  []ev
+		want intent2.State
+	}{
+		{"decline before own confirm", append(matched[:3:3], msg(alice, "decline", `,"code":"human"`, now+4),
+			msg(alice, "confirm", "", now+5), msg(bob, "confirm", "", now+5)), intent2.Declined},
+		{"in-time decline seen late", append(matched[:3:3], msg(bob, "decline", `,"code":"human"`, now+3600),
+			msg(alice, "confirm", "", now+3601), msg(bob, "confirm", "", now+3601)), intent2.Declined},
+	}
+	late := int64(now) + 3*86400 // every event observed after the Matched deadline
+	for _, c := range cases {
+		for _, rev := range []bool{false, true} {
+			t.Setenv("HOME", t.TempDir())
+			if savedCard(t, alice, iid, now, int64(now)+7*86400).ID.Hex() != id {
+				t.Fatal("card ID changed")
+			}
+			f := SessionFile{Intent: raw, IntentObservedAt: int64(now), Side: 0,
+				Peer: bob.Public().Hex(), Responder: bob.Public().Hex(), IID: iid}
+			if err := SaveSession(alice, f); err != nil {
+				t.Fatal(err)
+			}
+			key := intent2.Key{Intent: id, Responder: bob.Public().Hex()}
+			for i := range c.evs {
+				e := c.evs[i]
+				if rev {
+					e = c.evs[len(c.evs)-1-i]
+				}
+				if err := AppendEvent(alice, key, e.ev, []byte(e.body), late); err != nil {
+					t.Fatalf("%s: append: %v", c.name, err)
+				}
+			}
+			f, _ = LoadSession(alice, key)
+			if s, err := Replay(f, late); err != nil || s.State() != c.want || len(f.Log) != len(c.evs) {
+				t.Fatalf("%s reversed=%v: state %v log %d err %v", c.name, rev, s.State(), len(f.Log), err)
+			}
+		}
 	}
 }

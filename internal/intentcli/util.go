@@ -53,7 +53,7 @@ func myRound(f SessionFile, meHex string) int {
 // returns nil; at time 0 any other message fails (ErrTooEarly, ErrVoid, ...)
 // before it can change the session.
 func mineApplied(f SessionFile, meHex, typ string) []json.RawMessage {
-	s, _, err := Replay(f, nowFn())
+	s, err := Replay(f, nowFn())
 	if err != nil {
 		return nil
 	}

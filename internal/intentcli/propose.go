@@ -110,7 +110,7 @@ func proposeCmd() *cli.Command {
 					return err
 				}
 			}
-			if sess, err = reloadAfterGate(e.sk, key, sess, len(f.Log)); err != nil {
+			if sess, err = reloadAfterGate(e.sk, key, sess, f.Log); err != nil {
 				return err
 			}
 			id, ok, err := e.send(ctx, key, sess, f.Peer, body)
@@ -166,7 +166,7 @@ func acceptCmd() *cli.Command {
 			if err := e.acceptGate(rec, f, sess, key.Intent, curID, terms, over, ""); err != nil {
 				return err
 			}
-			if sess, err = reloadAfterGate(e.sk, key, sess, len(f.Log)); err != nil {
+			if sess, err = reloadAfterGate(e.sk, key, sess, f.Log); err != nil {
 				return err
 			}
 			body := map[string]any{"v": 2, "type": "accept", "intent": key.Intent}

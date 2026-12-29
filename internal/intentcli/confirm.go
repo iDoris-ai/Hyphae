@@ -50,7 +50,7 @@ func confirmCmd() *cli.Command {
 			}
 			// CheckAnswer against the CURRENT session right before signing: a
 			// sync may have applied a decline or the peer's confirm meanwhile.
-			if sess, err = reloadAfterGate(e.sk, key, sess, len(f.Log)); err != nil {
+			if sess, err = reloadAfterGate(e.sk, key, sess, f.Log); err != nil {
 				return err
 			}
 			if st := sess.StateAt(nowFn()); st != intent2.Matched || sess.MatchedProposal() != matchedProp {

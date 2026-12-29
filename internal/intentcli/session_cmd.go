@@ -103,7 +103,7 @@ func loadSessionState(sk nostr.SecretKey, key intent2.Key) (SessionFile, *intent
 	if err != nil {
 		return SessionFile{}, nil, err
 	}
-	s, _, err := Replay(f, nowFn())
+	s, err := Replay(f, nowFn())
 	if err != nil {
 		return SessionFile{}, nil, err
 	}
