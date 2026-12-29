@@ -140,7 +140,7 @@ func (v *vault) setUnlockedLocked(ks *types.KeyStore, password string) {
 }
 
 // withUnlocked runs fn with the unlocked keystore under mu, or answers 423
-// keystore_locked. /v1 endpoints that need keys use it.
+// keystore_locked. /v1 endpoints that write the keystore use it (serialized).
 func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, password string)) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -148,11 +148,23 @@ func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, 
 		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "serve is shutting down")
 		return
 	}
+	v.lockIfStaleLocked()
 	if v.ks == nil {
 		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore is locked: "+v.reason)
 		return
 	}
 	fn(v.ks, v.password)
+	if v.lockIfStaleLocked(); v.ks != nil { // fn may have changed the default identity
+		v.setUnlockedLocked(v.ks, v.password)
+	}
+}
+
+// lockIfStaleLocked locks if the disk keystore's password changed; caller holds mu.
+func (v *vault) lockIfStaleLocked() {
+	if disk, err := identity.LoadKeyStore(); v.ks != nil && err == nil && !identity.KeyMatches(disk, v.ks) {
+		v.ks, v.password, v.reason = nil, "", "the keystore password changed on disk; POST /v1/unlock with the new one"
+		v.status.Store(&lockStatus{locked: true})
+	}
 }
 
 func newPassword() (string, error) {
