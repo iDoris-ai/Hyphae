@@ -106,6 +106,12 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 		return fmt.Errorf("resolve data directory: %w", err)
 	}
 	v := newVault(keychain.Login(), keychain.Account(dir))
+	// The daemon's loops run on the unlocked keystore and stop before the
+	// lock is released (deferred calls run last-in, first-out).
+	loopsCtx, stopLoops := context.WithCancel(context.Background())
+	l := startLoops(loopsCtx, v.copyUnlocked)
+	defer func() { stopLoops(); l.wait() }()
+	v.onIdentity = l.offer
 	// Take mu before serving so a /v1/unlock waits for the automatic unlock.
 	// Before the deferred lock release, close the vault under mu so no
 	// request touches the keystore after a successor may hold the lock; the

@@ -72,9 +72,12 @@ func waitExit(t *testing.T, cmd *exec.Cmd) int {
 	}
 }
 
+// dataDir is a fresh data directory whose relay list is a closed local port,
+// so serve's inbox and outbox loops never reach the network.
 func dataDir(t *testing.T) string {
 	d := filepath.Join(t.TempDir(), "state")
 	require.NoError(t, os.MkdirAll(d, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "relays.json"), []byte(`{"version":1,"relays":["ws://127.0.0.1:1"]}`), 0600))
 	return d
 }
 
