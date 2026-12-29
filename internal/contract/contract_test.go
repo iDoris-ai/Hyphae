@@ -75,7 +75,7 @@ func decode(t *testing.T, out []byte) map[string]any {
 func TestContractShape(t *testing.T) {
 	out := run(t, testRoot(), "contract", "--json")
 	d := decode(t, out)
-	keys := []string{"binary_version", "commands", "contract_version", "error_codes", "name", "provides"}
+	keys := []string{"binary_version", "commands", "contract_version", "error_codes", "global_flags", "name", "provides"}
 	var got []string
 	for k := range d {
 		got = append(got, k)
@@ -83,8 +83,11 @@ func TestContractShape(t *testing.T) {
 	if len(got) != len(keys) {
 		t.Fatalf("keys = %v", got)
 	}
-	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.3" || d["binary_version"] != "test-1" {
+	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.4" || d["binary_version"] != "test-1" {
 		t.Fatalf("scalars: %v", d)
+	}
+	if !reflect.DeepEqual(d["global_flags"], []any{"--json"}) {
+		t.Fatalf("global_flags = %v", d["global_flags"])
 	}
 	if !reflect.DeepEqual(d["provides"], []any{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}) {
 		t.Fatalf("provides = %v", d["provides"])
@@ -185,7 +188,7 @@ func TestContractDeterministicAndEnvJSON(t *testing.T) {
 		t.Fatalf("env JSON mode differs: %s", c)
 	}
 	t.Setenv("HYPHAE_OUTPUT", "")
-	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.3") {
+	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.4") {
 		t.Fatalf("human mode: %s", h)
 	}
 }
@@ -212,6 +215,9 @@ func TestContractBinary(t *testing.T) {
 	dec := json.NewDecoder(&stdout)
 	if err := dec.Decode(&env); err != nil || dec.More() {
 		t.Fatalf("not exactly one document: %v", err)
+	}
+	if !reflect.DeepEqual(env.Data.GlobalFlags, []string{"--data-dir", "--json"}) {
+		t.Fatalf("global_flags = %v", env.Data.GlobalFlags)
 	}
 	if env.Data.BinaryVersion != "dev" {
 		t.Fatalf("binary_version = %q", env.Data.BinaryVersion)

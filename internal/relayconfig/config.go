@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 )
 
 const DefaultRelay = "wss://relay.aastar.io"
@@ -27,11 +29,11 @@ type file struct {
 type Resolver struct{ Path string }
 
 func New() (*Resolver, error) {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
 		return nil, err
 	}
-	return &Resolver{Path: filepath.Join(home, ".hyphae", "relays.json")}, nil
+	return &Resolver{Path: filepath.Join(dir, "relays.json")}, nil
 }
 
 func Validate(relays []string) error {

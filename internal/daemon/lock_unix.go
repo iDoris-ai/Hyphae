@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 )
 
 var errDaemonHomeLocked = errors.New("a daemon is already running for this home")
@@ -19,11 +19,10 @@ type daemonHomeLock struct {
 }
 
 func acquireDaemonHomeLock() (*daemonHomeLock, error) {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
-		return nil, fmt.Errorf("resolve home directory: %w", err)
+		return nil, fmt.Errorf("resolve data directory: %w", err)
 	}
-	dir := filepath.Join(home, identity.KeyStoreDirName)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create keystore directory: %w", err)
 	}

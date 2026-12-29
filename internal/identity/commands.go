@@ -18,7 +18,7 @@ var IdentityCmd = &cli.Command{
 	Name:  "identity",
 	Usage: "Manage local identities",
 	Description: `Create and manage local identities with secure key storage.
-Identities are stored in ~/.hyphae/ with 600 permissions.`,
+Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 permissions.`,
 	Commands: []*cli.Command{
 		checkPasswordCommand(),
 		importCommand(),
@@ -161,7 +161,7 @@ Identities are stored in ~/.hyphae/ with 600 permissions.`,
 					if ks.Encrypted {
 						fmt.Printf("   Encryption: %s\n", cyan("AES-256-GCM + scrypt"))
 					}
-					fmt.Printf("\n🔐 Keys stored in ~/.hyphae/ (permissions: 600)\n")
+					fmt.Printf("\n🔐 Keys stored in %s (permissions: 600)\n", GetKeyStorePath())
 				})
 
 				return nil

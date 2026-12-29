@@ -16,12 +16,13 @@ import (
 
 	"fiatjaf.com/nostr"
 	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	"github.com/iDoris-ai/hyphae/pkg/types"
 	"golang.org/x/term"
 )
 
 const (
-	KeyStoreDirName       = ".hyphae"
+	KeyStoreDirName       = dataroot.DirName
 	KeyStoreFile          = "keystore.json"
 	maxPasswordStdinBytes = 4096
 )
@@ -88,13 +89,13 @@ func readPasswordStdin(reader io.Reader) (string, error) {
 	return string(data), nil
 }
 
-// GetKeyStorePath returns the path to keystore directory
+// GetKeyStorePath returns the data directory (see internal/dataroot).
 func GetKeyStorePath() string {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
-		home = "."
+		return filepath.Join(".", KeyStoreDirName)
 	}
-	return filepath.Join(home, KeyStoreDirName)
+	return dir
 }
 
 // EnsureKeyStore creates the keystore directory with proper permissions
