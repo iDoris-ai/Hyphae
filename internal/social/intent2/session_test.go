@@ -291,9 +291,10 @@ func TestTerminalStatesRejectEverything(t *testing.T) {
 		if h.s.State() != want || !want.Terminal() {
 			t.Fatalf("state %d, want terminal %d", h.s.State(), want)
 		}
-		msgs := []string{respond(), disclose(1, ""), acceptNoProp, declineMsg(`,"code":"busy"`), withdraw, confirmNoProp}
+		msgs := []string{respond(), acceptNoProp, declineMsg(`,"code":"busy"`), withdraw, confirmNoProp}
 		if want != Confirmed {
-			msgs = append(msgs, reveal) // reveal is the one message Confirmed still accepts
+			// Confirmed still accepts reveal and a late disclose (rules 5, 8).
+			msgs = append(msgs, reveal, disclose(1, ""))
 		}
 		for _, c := range msgs {
 			for _, who := range []string{pkA, pkB} {
