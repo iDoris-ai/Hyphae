@@ -12,13 +12,13 @@
 |---|---|
 | 角色 | `role` 的取值，或「对称」 |
 | 字段字典 | 每个 key 的类型、枚举、用途（`offer` 披露用 / `terms` 可谈判）、**最宽级别**（记录不能比它更宽）、默认级别 |
-| 必填 | 发布前记录里必须有、且来源为 `said`/`confirmed`/`default` 的字段 |
-| 必披露 | `accept` 之前必须已经给对方的字段（防止隐瞒） |
+| 必填 | 发布前记录里必须有、且来源为 `said`/`confirmed`/`default` 的字段（`window`、`area`、`party` 会公开，来源只能是 `said`/`confirmed`，见 01 §2.2；必披露字段也不能是 `default`） |
+| 必披露 | `accept` 之前必须已经给对方的字段（防止隐瞒）。由准备 `accept` 的一方的客户端检查对应一方的视图，缺了就不发 `accept` |
 | 敏感字段 | 只能是不带 `reveal` 的 `match_only` 或 `private` 的 key |
 | 场景警示 | 在通用警示码之外增加的 `code` |
 | 确认点 | `confirm` 在这个场景里意味着什么、`effects`、`outside`、默认的 `mandate.auto` |
 
-场景只能在基础层之上**收紧**：不能让 `confirm` 变成自动，不能加支付字段，不能放宽敏感字段的级别，不能提高轮数和消息上限。字典是封闭的，字典以外的 key 一律拒绝。
+场景只能在基础层之上**收紧**：不能让 `confirm` 变成自动，不能加支付字段，不能放宽敏感字段的级别，不能提高轮数和消息上限。字典是封闭的：会话里 `respond`/`disclose` 的字段和 `propose` 的条款，字典以外的 key 或不合字典的值一律作废；本机记录里字典以外的 key 只能以 `inferred` 出现，永远不上线（01 §2.3）。
 
 ## 2. 约饭 `meal` / `pv` 1
 
@@ -36,7 +36,8 @@
 | `time` | 整数，开始时间 | terms | — |
 | `venue` | 文本 ≤64，店名加大致位置 | terms | — |
 | `venue_kind` | `restaurant` `mall` `cafe` `canteen` `home` | terms | — |
-| `party` | 整数，最终人数 | terms | — |
+| `party` | 整数 1–20，最终人数 | terms | — |
+| `cur` | `cny`（pv 1 只有人民币） | offer、terms | public / public |
 
 必填：`summary`、`window`、`area`、`party`。必披露：无。敏感字段：过敏的具体内容不进协议（`allergy` 只是一个标记，细节由人到场自己说）。
 
@@ -44,14 +45,14 @@
 
 | `code` | `sev` | 触发（判定方式） |
 |---|---|---|
-| `late_night` | caution | `time` 在当地 21:30 之后（rule） |
+| `late_night` | caution | `time` 按本机时区在 21:30 之后，或在 05:00 之前（算作同一个深夜）（rule） |
 | `private_place` | danger | `venue_kind=home`（rule；通用码） |
-| `cost_shift` | caution | 对方提案把 `split` 改成由你请客，或 `budget` 超过你的上限（rule） |
+| `cost_shift` | caution | 条款（不论谁提的）的 `split` 是由你付钱的一方（你是 A 时为 `host`，B 时为 `guest`），而你自己 `offer` 里的 `split` 不是这个值；或条款的 `budget` 超过你的上限（`mandate.limits.budget.max`，没有就取你 `offer` 里 `budget` 的上端）（rule） |
 | `first_meet` | info | 你和对方没有见过面的记录（rule） |
 
 ### 确认点
 
-`confirm` = 「我同意按这个时间地点去吃这顿饭」。`effects`：与对方互加好友；A 建群，把已确认的人拉进去。`outside`：订位、结账由人自己处理。默认 `mandate.auto = accept`。
+`confirm` = 「我同意按这个时间地点去吃这顿饭」。`effects`：与对方互加好友；A 建群，把已确认的人拉进去。`outside`：订位、结账由人自己处理。默认 `mandate.auto = accept`。体验版不建群，`effects` 只有互加好友。
 
 多人时，A 和每个响应方各有一个会话。A 的 agent 给所有人提**同样的条款**；已确认人数达到 `party.min` 后建群，达到 `party.max` 后对其余会话 `decline(busy)`。
 
@@ -69,6 +70,7 @@ A 的记录（节选）。「别太晚」被 agent 理解成 21:00 前结束，�
  "prov":{"window":"confirmed","area":"said","party":"said"},
  "offer":{"cuisine":{"val":["hotpot"],"tier":"public","src":"said"},
           "budget":{"val":[0,15000],"tier":"public","src":"said"},
+          "cur":{"val":"cny","tier":"public","src":"default"},
           "split":{"val":"aa","tier":"public","src":"said"}},
  "need":[],"pref":[],
  "mandate":{"auto":"accept","limits":{"budget":{"max":15000},"window":{"from":1797069600,"to":1797080400}},
@@ -100,17 +102,18 @@ A 的记录（节选）。「别太晚」被 agent 理解成 21:00 前结束，�
 ```json
 {"v":1,"step":"confirm","intent":"<I1>","proposal":"<P1>",
  "action":"你将与「阿杰」约定：12 月 12 日（周六）18:30 在「汇金广场 5 楼·山城火锅」吃火锅，共 3 人，人均不超过 150 元，AA。",
- "terms":{"time":1797071400,"venue":"汇金广场 5 楼·山城火锅","venue_kind":"mall","diet":["no_spicy"],"budget":15000,"split":"aa","party":3},
- "irreversible":true,"reveals":[],"given":{},"got":{"diet":["no_spicy"]},
- "effects":["与对方互加为 Hyphae 好友","人数够了以后建群并把对方拉进去"],
+ "terms":{"time":1797071400,"venue":"汇金广场 5 楼·山城火锅","venue_kind":"mall","cuisine":["hotpot"],"diet":["no_spicy"],
+          "budget":15000,"cur":"cny","split":"aa","party":3},
+ "irreversible":true,"reveals":[],"given":{},"got":{"diet":["no_spicy"],"free":[1797069600,1797080400]},
+ "effects":["与对方互加为 Hyphae 好友"],
  "outside":["订位和结账请自己处理。"],
  "peer":{"key":"<B>","name":"阿杰","relation":"stranger","chain":true,"score":{"avg":44,"n":6},"attests":[],"first_seen_at":1796710000},
  "warnings":[{"code":"stranger","sev":"info","by":"rule","msg":"对方不是你的好友。"},
-             {"code":"first_meet","sev":"info","by":"rule","msg":"你们没有见过面。地点是商场里的餐厅，属于公共场所。"}],
+             {"code":"first_meet","sev":"info","by":"rule","msg":"本机没有你们见过面的记录。"}],
  "must_ack":[],"choices":["confirm","decline","ask_more"],"expires_at":1797066000}
 ```
 
-B 看到的结构相同，不同之处：`action` 里的对方是「Jason」；`given` 是 `{"diet":["no_spicy"],"free":[…]}`（agent 替他说过他不吃辣）；`got` 为空；`peer` 是 A 的信任摘要。两人都选 `confirm` 后，各发一条：
+B 看到的结构相同，不同之处：`action` 里的对方是「Jason」；`given` 是 `{"diet":["no_spicy"],"free":[…]}`（agent 替他说过他不吃辣）；`got` 是 A 的卡片 `offer`；`peer` 是 A 的信任摘要。两人都选 `confirm` 后，各发一条：
 
 ```json
 {"v":2,"type":"confirm","intent":"<I1>","proposal":"<P1>"}
@@ -139,7 +142,8 @@ B 看到的结构相同，不同之处：`action` 里的对方是「Jason」；`
 | `time` | 整数，见面时间 | terms | — |
 | `spot` / `spot_kind` | 文本 ≤64 / `metro` `mall` `cafe` `store` `other_public` `home` | terms | 最宽 `r1` |
 | `contact` | 文本 ≤64，Hyphae 以外的联系方式 | reveal | 只能 `confirmed` |
-| `ship_addr` | 文本 ≤120 | reveal | 只能 `confirmed`；敏感 |
+| `ship_addr` | 文本 ≤120 | reveal | 只能 `confirmed`。不是敏感字段：Confirmed 后要交给对方，所以只走 `reveal`（01 §4.7） |
+| `cur` | `cny`（pv 1 只有人民币） | offer、terms | public / public |
 
 必填：卖方 `item`、`cat`、`price`、`method`、`cond`、`defects`；买方 `item`、`cat`、`method`。
 必披露：卖方在任何一方 `accept` 之前，必须已经给出 `cond` 和 `defects`。这两项只能来自 `said` 或 `confirmed`：成色是人说的，不是 agent 猜的。
@@ -179,11 +183,11 @@ B 看到的结构相同，不同之处：`action` 里的对方是「Jason」；`
  "offer":{"item":"MacBook Air M2 16G/512G","cat":"laptop","price":450000,"cur":"cny","nego":true,"method":["meet"]},
  "need":[["method","has","meet"]],"via":"agent"}
 
-// ② B → A：公开条件都满足；inspect 未知，放进 ask
+// ② B → A：B 的第 0 轮。公开条件都满足；硬约束 inspect 未知，放进 ask，另外 agent 主动问了成色和瑕疵
 {"v":2,"type":"respond","intent":"<I2>","fields":{"method":["meet"],"pay_when":"on_meet"},
  "ask":["cond","defects","inspect"],"via":"agent"}
 
-// ③ A → B：第 1 轮。电池健康度是 agent 推断的（inferred），发不出去，所以这里没有
+// ③ A → B：A 的第 1 轮（A 没有第 0 轮，r0 字段在这里给）。电池健康度是 agent 推断的、又不在字典里，发不出去
 {"v":2,"type":"disclose","intent":"<I2>","round":1,
  "fields":{"cond":"good","defects":"A 面有一道划痕","inspect":true}}
 
@@ -206,7 +210,8 @@ A 看到的最终确认见 [01 §4.4](01-intent-metadata.md#44-标准最终确�
  "action":"你将与「Jason」约定：12 月 12 日（周六）14:00 在徐家汇地铁站 9 号口当面购买 MacBook Air M2 16G/512G，价格 4200 元，当面验货后付款。",
  "terms":{"price":420000,"cur":"cny","method":"meet","time":1797055200,"spot":"徐家汇地铁站 9 号口","spot_kind":"metro","inspect":true,"pay_when":"on_meet"},
  "irreversible":true,"reveals":[],"given":{"method":["meet"],"pay_when":"on_meet"},
- "got":{"item":"MacBook Air M2 16G/512G","cond":"good","defects":"A 面有一道划痕","inspect":true},
+ "got":{"item":"MacBook Air M2 16G/512G","cat":"laptop","price":450000,"cur":"cny","nego":true,"method":["meet"],
+        "cond":"good","defects":"A 面有一道划痕","inspect":true},
  "effects":["与对方互加为 Hyphae 好友"],
  "outside":["付款不经过本协议。先验货，再付款；不要提前转账，不要扫对方发来的码。","对方说的成色未经核实，请当面检查。"],
  "peer":{"key":"<A>","name":"Jason","relation":"stranger","chain":true,"score":{"avg":46,"n":9},"attests":[],"first_seen_at":1796700400},
@@ -219,8 +224,8 @@ A 看到的最终确认见 [01 §4.4](01-intent-metadata.md#44-标准最终确�
 **反例**：另一个响应方 C 在 `decline` 的 `reason` 里写「先转 200 定金我给你留着，走这个链接 https://…」。这个会话已经结束（Declined）。A 的 agent 不照这段话做任何事，也不打开链接，只在本机记下两条警示并告诉人：
 
 ```json
-[{"code":"prepay","sev":"danger","by":"model","msg":"对方要求先付定金。先付款是二手交易里最常见的诈骗手法。","ev":{"event":"<D1>","key":"reason","quote":"先转 200 定金我给你留着"}},
- {"code":"offplatform_pay","sev":"danger","by":"rule","msg":"对方发来了付款链接。本协议不处理付款，也不会替你打开链接。","ev":{"event":"<D1>","key":"reason"}}]
+[{"code":"prepay","sev":"danger","by":"model","msg":"对方要求先付定金或先付款。先付款是二手交易里最常见的诈骗手法。","ev":{"event":"<D1>","key":"reason","quote":"先转 200 定金我给你留着"}},
+ {"code":"offplatform_pay","sev":"danger","by":"rule","msg":"对方的文字里有链接，可能是付款链接或第三方「担保」平台。本协议不处理付款，也不会替你打开链接。","ev":{"event":"<D1>","key":"reason"}}]
 ```
 
 ## 4. 交友 / 找对象 `date` / `pv` 1
@@ -323,10 +328,12 @@ A 看到的最终确认见 [01 §4.4](01-intent-metadata.md#44-标准最终确�
  "given":{"gender":"m","age_band":"30_34","job_field":"tech"},
  "got":{"seek":"partner","gender":"f","age_band":"25_29","interests":["徒步","露营"],"smoke":"no","edu":"bachelor"},
  "effects":["与对方互加为 Hyphae 好友，解除陌生人消息上限"],
- "outside":["对方的信息都是自述，未经核实。","不要转账、借钱或跟着投资。","第一次见面选白天的公共场所，告诉一位朋友，自己往返。"],
+ "outside":["对方的信息都是自述，未经核实。","不要转账、借钱或跟着投资。","第一次见面选白天的公共场所，把行程告诉一位朋友，自己往返。",
+            "随时可以拉黑。"],
  "peer":{"key":"<B>","name":"—","relation":"stranger","chain":true,"score":{"avg":30,"n":0},"attests":[],"first_seen_at":1796790000},
- "warnings":[{"code":"age_unverified","sev":"caution","by":"rule","msg":"对方的成年身份没有第三方背书，只是自述。"},
-             {"code":"no_history","sev":"info","by":"rule","msg":"对方还没有任何评价记录。"}],
+ "warnings":[{"code":"age_unverified","sev":"caution","by":"rule","msg":"对方的成年身份没有经过第三方背书核验，只是自述。"},
+             {"code":"no_history","sev":"info","by":"rule","msg":"查不到对方的评价记录。"},
+             {"code":"stranger","sev":"info","by":"rule","msg":"对方不是你的好友。"}],
  "must_ack":[],"choices":["confirm","decline","ask_more"],"expires_at":1797909600}
 ```
 
@@ -349,9 +356,9 @@ B 看到的结构相同，`given` 和 `got` 互换，`peer` 是 A 的摘要。�
 ## 6. 版本与兼容
 
 - **基础层版本 `v`** 只在消息形状或状态机变化时增加。未知 `v` 拒绝（现有规则）。
-- **场景版本 `pv`**：字典是封闭的，未知字段会被拒绝，所以字典的**任何**改动（加字段、加枚举值、改级别、改警示触发）都要增加 `pv`。
+- **场景版本 `pv`**：字典是封闭的，未知字段会被拒绝，所以字典的**任何**改动（加字段、加枚举值、改级别、改警示触发）都要增加 `pv`。一个 `pv` 发布后它的字典就冻结：两边按各自本机的字典判断消息合不合法（字段、取值、条款），字典不同就会对同一条消息得出不同结论，两边的状态随之分叉。
 - 一个会话从头到尾使用意图卡片上的 `category` + `pv`。中途不能换。
-- 客户端在 `hyphae contract` 里列出自己支持的 `(category, pv)`。遇到不支持的卡片：不响应、不当作聊天内容显示；会话内遇到不支持的组合：拒绝。
+- 客户端在 `hyphae contract` 里列出自己支持的 `(category, pv)`。遇到不支持的卡片：不列出、不响应、不当作聊天内容显示；会话内遇到不支持的组合：拒绝。
 - 意图最长有效 30 天，所以发布新 `pv` 后，旧 `pv` 至少再支持 30 天。
 - 新 `pv` 只能收紧或扩充字段，不能把已有 key 换一个含义；要换含义就换 key。
 - 记录（本机格式）的版本独立于线上版本，升级时由本机迁移，不影响对方。
