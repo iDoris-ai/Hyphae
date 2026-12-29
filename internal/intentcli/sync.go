@@ -89,7 +89,7 @@ func syncCmd() *cli.Command {
 			// (01 §4.4), then a pending reveal and the friend effect once
 			// Confirmed. One broken session does not stop the others.
 			complete := ownComplete && len(failed) == 0
-			revealed, confirmed, errs := []string{}, []string{}, []string{}
+			revealed, confirmed, manual, errs := []string{}, []string{}, []string{}, []string{}
 			sessions, err := ListSessions(e.sk)
 			if err != nil {
 				return err
@@ -100,7 +100,10 @@ func syncCmd() *cli.Command {
 					continue
 				}
 				key := intent2.Key{Intent: id, Responder: f.Responder}
-				mid, rid, err := e.sweep(ctx, key, f, complete && !unlogged[key], !offline && ownComplete)
+				mid, rid, need, err := e.sweep(ctx, key, f, complete && !unlogged[key], !offline && ownComplete)
+				if need != "" {
+					manual = append(manual, sessionName(key)+": "+need)
+				}
 				if mid != "" {
 					confirmed = append(confirmed, sessionName(key)+" "+mid)
 				}
@@ -111,7 +114,7 @@ func syncCmd() *cli.Command {
 					errs = append(errs, sessionName(key)+": "+err.Error())
 				}
 			}
-			out := map[string]any{"sessions": reports, "revealed": revealed, "confirmed": confirmed,
+			out := map[string]any{"sessions": reports, "revealed": revealed, "confirmed": confirmed, "confirm_needed": manual,
 				"failed_relays": append(failed, ownFailed...), "skipped": skipped, "errors": errs, "truncated": truncated}
 			if offline { // local effects ran; nothing could be fetched or sent
 				return common.NewExitErrorWithData(common.ErrCodeNetwork, fmt.Errorf("every relay failed: %v", failed), out)
@@ -126,6 +129,9 @@ func syncCmd() *cli.Command {
 				for _, s := range confirmed {
 					fmt.Printf("pre-approved confirm sent in %s\n", s)
 				}
+				for _, s := range manual {
+					fmt.Printf("no automatic confirm in %s; run `hyphae intent confirm` yourself\n", s)
+				}
 				for _, s := range append(skipped, errs...) {
 					fmt.Printf("problem: %s\n", cleanText(s))
 				}
@@ -139,34 +145,36 @@ func syncCmd() *cli.Command {
 }
 
 // sweep sends the pre-approved confirm of a Matched session when the fetch was
-// complete (full history, every relay, no message of it left unlogged) and no danger or
-// block warning has appeared since the human's accept; once Confirmed it
-// sends my pending reveal (when my own history was read in full, so an
-// unlogged earlier reveal would have been found) and marks the peer a friend
-// (a local effect, done even if the reveal fails).
-func (e *env) sweep(ctx context.Context, key intent2.Key, f SessionFile, complete, online bool) (string, string, error) {
-	_, sess, err := loadSessionState(e.sk, key)
+// complete (full history, every relay, no message of it left unlogged), what
+// the human saw at accept is unchanged (consentHolds) and no danger or block
+// warning exists; otherwise need says why a manual confirm is required.
+// Once Confirmed it sends my pending reveal (when my own history was read in
+// full, so an unlogged earlier reveal would have been found) and marks the
+// peer a friend (a local effect, done even if the reveal fails).
+func (e *env) sweep(ctx context.Context, key intent2.Key, f SessionFile, complete, online bool) (mid, rid, need string, err error) {
+	f, sess, err := loadSessionState(e.sk, key) // f and sess from one read
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	rec, err := recordOf(e.sk, f)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	var mid string
-	if complete && preApproved(rec, f, sess) && !hasDangerOrBlock(warningsFor(rec, f, sess, termsOf(f, sess, scenarioOf(rec)))) {
-		if mid, _, err = e.send(ctx, key, sess, f.Peer, confirmBody(key.Intent, sess.MatchedProposal())); err != nil {
-			return "", "", err
+	if preApproved(rec, f, sess) {
+		need = autoConfirmBlock(rec, f, sess)
+		if need == "" && complete {
+			if mid, _, err = e.send(ctx, key, sess, f.Peer, confirmBody(key.Intent, sess.MatchedProposal())); err != nil {
+				return "", "", "", err
+			}
 		}
 	}
 	if sess.StateAt(nowFn()) != intent2.Confirmed {
-		return mid, "", nil
+		return mid, "", need, nil
 	}
-	var rid string
 	if online {
 		rid, _, err = e.maybeReveal(ctx, key, &f, sess, rec)
 	}
-	return mid, rid, errors.Join(err, befriend(e.meHex, f.Peer))
+	return mid, rid, need, errors.Join(err, befriend(e.meHex, f.Peer))
 }
 
 func logLen(sk nostr.SecretKey, key intent2.Key) int {

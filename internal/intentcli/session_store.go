@@ -86,6 +86,7 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		default:
 			f.Intent, f.IntentObservedAt, f.Log = old.Intent, old.IntentObservedAt, old.Log
 			f.RevealedSent = f.RevealedSent || old.RevealedSent
+			f.Consent = old.Consent
 		}
 		st.Sessions[sessionName(key)] = f
 		return nil
@@ -108,6 +109,19 @@ func liveSession(st *identityState, f SessionFile) bool {
 		return err != nil || !f.RevealedSent && s.Revealed(f.Side) == nil && len(confirmedRevealFields(rec)) > 0
 	}
 	return true
+}
+
+// SaveConsent stores the consent snapshot of a stored session.
+func SaveConsent(sk nostr.SecretKey, key intent2.Key, consent json.RawMessage) error {
+	return update(sk, func(st *identityState) error {
+		f, ok := st.Sessions[sessionName(key)]
+		if !ok {
+			return os.ErrNotExist
+		}
+		f.Consent = consent
+		st.Sessions[sessionName(key)] = f
+		return nil
+	})
 }
 
 // LoadSession reads the session named by key.

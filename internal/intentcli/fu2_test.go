@@ -13,7 +13,44 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/social/intent2"
 )
+
+// A disclose the peer makes after my gated accept changes what I approved:
+// the date auto-confirm must not go out, and sync asks for a manual confirm.
+func TestDateAutoConfirmNeedsUnchangedConsent(t *testing.T) {
+	w := setupWorld(t, "accept")
+	now := time.Now().Unix()
+	dir := t.TempDir()
+	af, bf := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	bobRec := strings.Replace(fmt.Sprintf(dateRecord, strings.Repeat("b1", 16), w.bobHex, now-100, now+86400, "f"),
+		`"age_band"`, `"smoke":{"val":"no","tier":"match_only","reveal":"r1","src":"said"},"age_band"`, 1)
+	require.NoError(t, os.WriteFile(af, []byte(fmt.Sprintf(dateRecord, strings.Repeat("a1", 16), w.aliceHex, now-100, now+86400, "m")), 0600))
+	require.NoError(t, os.WriteFile(bf, []byte(bobRec), 0600))
+	gateLines = []string{"yes"}
+	pub, err := runIntent(t, addRelay("publish", "--as", "alice", "--file", af)...)
+	require.NoError(t, err)
+	resp, err := runIntent(t, addRelay("respond", pub["intent"].(string), "--as", "bob", "--file", bf, "--fields", "gender,age_band")...)
+	require.NoError(t, err)
+	session := resp["session"].(string)
+	for _, step := range [][]string{
+		{"sync", "--as", "alice"}, {"disclose", session, "--as", "alice", "--fields", "gender,age_band"},
+		{"sync", "--as", "bob"}, {"accept", session, "--as", "bob"},
+		{"sync", "--as", "alice"}, {"accept", session, "--as", "alice"},
+		{"sync", "--as", "bob"}, {"disclose", session, "--as", "bob", "--fields", "smoke"},
+	} {
+		gateLines = []string{"yes"}
+		_, err = runIntent(t, addRelay(step...)...)
+		require.NoError(t, err, step)
+	}
+	syncA, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Empty(t, syncA["confirmed"], "bob's view changed after alice's accept")
+	require.Equal(t, []any{session + ": what was shown at accept has changed"}, syncA["confirm_needed"])
+	show, err := runIntent(t, addRelay("show", session, "--as", "alice")...)
+	require.NoError(t, err)
+	require.Equal(t, false, show["pre_approved"])
+}
 
 // mandate.peers counts concurrent sessions: a declined one frees its slot.
 func TestPeersCountOnlyLiveSessions(t *testing.T) {
@@ -46,6 +83,23 @@ func TestPeersCountOnlyLiveSessions(t *testing.T) {
 	sessions, err := ListSessions(w.alice)
 	require.NoError(t, err)
 	require.Len(t, sessions, 2)
+}
+
+func TestRevealSetsRevealedSent(t *testing.T) {
+	w := setupWorld(t, "accept")
+	_, session := runToProposing(t, w)
+	for _, step := range [][]string{
+		{"propose", session, "--as", "alice", "--set", "price=420000", "--accept"},
+		{"sync", "--as", "bob"}, {"accept", session, "--as", "bob"}, {"sync", "--as", "alice"},
+		{"confirm", session, "--as", "bob"}, {"sync", "--as", "alice"}, {"confirm", session, "--as", "alice"},
+	} {
+		gateLines = []string{"yes"}
+		_, err := runIntent(t, addRelay(step...)...)
+		require.NoError(t, err, step)
+	}
+	f, err := LoadSession(w.alice, intent2.Key{Intent: session[:64], Responder: w.bobHex})
+	require.NoError(t, err)
+	require.True(t, f.RevealedSent)
 }
 
 // Withdrawing every session takes the public card down with a tombstone.

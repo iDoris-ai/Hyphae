@@ -226,8 +226,11 @@ func (e *env) acceptGate(rec *intent2.Record, f SessionFile, sess *intent2.Sessi
 	if len(over) > 0 || why != "" {
 		show = func() { showFC(fc)(); showOverLimit(over, terms, why)() }
 	}
-	_, err := humanGate(show, fc.MustAck)
-	return err
+	if _, err := humanGate(show, fc.MustAck); err != nil {
+		return err
+	}
+	// What the person just approved; a later pre-approved confirm needs it unchanged.
+	return SaveConsent(e.sk, intent2.Key{Intent: intentID, Responder: f.Responder}, consentSnapshot(rec, f, sess, terms))
 }
 
 // missingDisclosure lists must-disclose fields not given yet (02 §1):

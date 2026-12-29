@@ -50,7 +50,7 @@ func showCmd() *cli.Command {
 				"match":        matchMap(matchOf(rec, f, sess, e.meHex)),
 				"warnings":     warningsFor(rec, f, sess, terms),
 				"reveal_sent":  f.RevealedSent || sess.Revealed(f.Side) != nil,
-				"pre_approved": preApproved(rec, f, sess),
+				"pre_approved": preApproved(rec, f, sess) && autoConfirmBlock(rec, f, sess) == "",
 			}
 			if state == intent2.Confirmed {
 				out["revealed"] = sess.Revealed(1 - f.Side)

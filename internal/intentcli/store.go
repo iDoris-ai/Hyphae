@@ -414,6 +414,9 @@ type SessionFile struct {
 	IID              string          `json:"iid"`
 	Log              []LogEntry      `json:"log"`
 	RevealedSent     bool            `json:"revealed_sent"`
+	// Consent is what the person was shown at a human-gated accept
+	// (consentSnapshot); only SaveConsent writes it.
+	Consent json.RawMessage `json:"consent,omitempty"`
 }
 
 // ---- SaveRecordOnly (PR #420) ----

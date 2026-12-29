@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -124,8 +125,8 @@ func confirmedRevealFields(rec *intent2.Record) map[string]any {
 }
 
 // maybeReveal sends my one reveal if the session is Confirmed, I have
-// reveal=confirmed fields and the log holds no reveal of mine yet. The reveal
-// is in the log once sent, so nothing else is written.
+// reveal=confirmed fields and the log holds no reveal of mine yet; once send
+// has logged it, revealed_sent is set too.
 func (e *env) maybeReveal(ctx context.Context, key intent2.Key, f *SessionFile, sess *intent2.Session, rec *intent2.Record) (string, []string, error) {
 	if f.RevealedSent || sess.Revealed(f.Side) != nil || sess.StateAt(nowFn()) != intent2.Confirmed {
 		return "", nil, nil
@@ -137,7 +138,12 @@ func (e *env) maybeReveal(ctx context.Context, key intent2.Key, f *SessionFile, 
 	if err := rec.CheckOutgoing("confirmed", fields); err != nil {
 		return "", nil, err
 	}
-	return e.send(ctx, key, sess, f.Peer, map[string]any{"v": 2, "type": "reveal", "intent": key.Intent, "fields": fields})
+	id, ok, err := e.send(ctx, key, sess, f.Peer, map[string]any{"v": 2, "type": "reveal", "intent": key.Intent, "fields": fields})
+	if err == nil { // logged by send: record it (a crash here leaves the log as the truth)
+		f.RevealedSent = true
+		err = SaveSession(e.sk, *f)
+	}
+	return id, ok, err
 }
 
 // termsOf is what an accept or confirm is about: the current proposal's
@@ -176,12 +182,57 @@ func termShape(sc *intent2.Scenario, sp intent2.FieldSpec, k string, v any) any 
 
 // preApproved: in a scenario whose accept is human-only (date: MaxAuto below
 // accept), my accept went through the human gate on the final confirmation,
-// and that one yes also covers the confirm of the same match (01 §4.4, 02 §4
-// rule 3). The confirmation shown then expires with the session (intent
-// expiry, or 48h after Matched), so a Matched session is still within it; the
-// record is immutable once stored, so the reveals are unchanged.
+// and that one yes may also cover the confirm of the same match (01 §4.4, 02
+// §4 rule 3), but only while consentHolds. The confirmation shown then expires
+// with the session (intent expiry, or 48h after Matched), so a Matched session
+// is still within it.
 func preApproved(rec *intent2.Record, f SessionFile, sess *intent2.Session) bool {
 	return scenarioOf(rec).MaxAuto != "accept" && sess.StateAt(nowFn()) == intent2.Matched && !sess.Confirmed(f.Side)
+}
+
+// autoConfirmBlock says why a pre-approved confirm may not go out ("" if it may).
+func autoConfirmBlock(rec *intent2.Record, f SessionFile, sess *intent2.Session) string {
+	switch {
+	case len(f.Consent) == 0:
+		return "no accept-time consent saved"
+	case !consentHolds(rec, f, sess):
+		return "what was shown at accept has changed"
+	case hasDangerOrBlock(warningsFor(rec, f, sess, termsOf(f, sess, scenarioOf(rec)))):
+		return "a danger or block warning"
+	}
+	return ""
+}
+
+// consentHolds: the snapshot saved at my gated accept equals what a final
+// confirmation would show now (01 §4.4: terms and reveals unchanged).
+func consentHolds(rec *intent2.Record, f SessionFile, sess *intent2.Session) bool {
+	now := consentSnapshot(rec, f, sess, termsOf(f, sess, scenarioOf(rec)))
+	return len(f.Consent) > 0 && bytes.Equal(f.Consent, now)
+}
+
+// consentSnapshot is what a gated accept of terms shows: the terms, the raw
+// reveals, given/got and the danger and block codes, as canonical JSON. Given
+// and got are the raw views, not the cleaned display, so a change only cleaning
+// hides (an invisible character) still breaks the match.
+func consentSnapshot(rec *intent2.Record, f SessionFile, sess *intent2.Session, terms map[string]any) json.RawMessage {
+	if t, err := intent2.NormFields(terms); err == nil && t != nil {
+		terms = t
+	}
+	given, got := sess.View(f.Side), sess.View(1-f.Side)
+	card, _ := rec.Card() // given = my view minus my card offer, as shown
+	for k := range card {
+		delete(given, k)
+	}
+	danger := []string{}
+	for _, w := range warningsFor(rec, f, sess, terms) {
+		if w.Sev == "danger" || w.Sev == "block" {
+			danger = append(danger, w.Code)
+		}
+	}
+	sort.Strings(danger)
+	b, _ := json.Marshal(map[string]any{"terms": terms, "reveals": confirmedRevealFields(rec),
+		"given": given, "got": got, "danger": danger})
+	return b
 }
 
 // reloadAfterGate re-reads the session after a human gate, since a sync may
