@@ -13,18 +13,42 @@ import (
 
 	"fiatjaf.com/nostr"
 
+	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/social/contact"
 	"github.com/iDoris-ai/hyphae/internal/social/intent2"
+	"github.com/iDoris-ai/hyphae/internal/storage"
 )
 
-// peerInfo is the trial-version peer summary: relation and first-seen only
-// (03: no chain/score lookups in the trial, so chain is never claimed).
+// peerInfo is the trial-version peer summary (03): the relation and the first
+// contact the relation store holds (0: none). The trial has no invite chain,
+// score, age attestation or meeting record: chain stays unknown (nil), and
+// Adult and MetBefore stay false.
 func peerInfo(meHex string, f SessionFile) intent2.PeerInfo {
+	p, err := peerRelation(meHex, f.Peer)
 	rel := "stranger"
-	if st, err := peerState(meHex, f.Peer); err == nil && st == contact.Friend {
+	if err == nil && p.Relation.State == contact.Friend {
 		rel = "friend"
 	}
-	return intent2.PeerInfo{Key: f.Peer, Relation: rel, FirstSeenAt: f.IntentObservedAt}
+	return intent2.PeerInfo{Key: f.Peer, Relation: rel, FirstSeenAt: p.FirstContactAt}
+}
+
+// peerRelation is the stored relation row to peer (zero: no row, a stranger).
+// peerState reads only its state.
+func peerRelation(meHex, peerHex string) (storage.PeerRelation, error) {
+	mePK, err := common.ParsePublicKey(meHex)
+	if err != nil {
+		return storage.PeerRelation{}, err
+	}
+	peerPK, err := common.ParsePublicKey(peerHex)
+	if err != nil {
+		return storage.PeerRelation{}, err
+	}
+	db, err := storage.OpenDB()
+	if err != nil {
+		return storage.PeerRelation{}, err
+	}
+	defer func() { _ = db.Close() }()
+	return storage.NewRelationStore(db).Get(common.EncodeNpub(mePK), common.EncodeNpub(peerPK))
 }
 
 func warningsFor(rec *intent2.Record, f SessionFile, sess *intent2.Session, terms map[string]any) []intent2.Warning {

@@ -1,6 +1,7 @@
 package intentcli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -550,20 +551,111 @@ func TestConfirmedSessionsRefuseWithdrawAndASecondConfirm(t *testing.T) {
 	out, err := runIntent(t, addRelay("sync", "--as", "alice")...)
 	require.NoError(t, err)
 	require.Equal(t, "confirmed", out["sessions"].([]any)[0].(map[string]any)["state"])
-	_, err = runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
-	require.ErrorContains(t, err, "confirmed by both sides: withdraw no longer applies")
-	require.Equal(t, common.ErrCodeUser, exitCode(t, err))
+	// Confirmed by both sides: the session is over, withdraw sends it nothing,
+	// and it no longer keeps the card up (the tombstone goes out).
+	out, err = runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, out["sessions"])
+	require.NotEmpty(t, out["card_tombstone"])
 
-	// Neither withdraw sent a message or a card tombstone; only bob's confirm
-	// and alice's reveal were published in between.
+	// No withdraw message went out: only bob's confirm, alice's reveal and,
+	// last, the card tombstone were published in between.
 	memMu.Lock()
 	defer memMu.Unlock()
+	cards := 0
 	for _, ev := range memEvents[before:] {
 		if ev.PubKey == w.alice.Public() && ev.Tags.Find("p") == nil {
-			t.Fatalf("a card was republished: %v", ev.Tags)
+			cards++
+			require.Equal(t, out["card_tombstone"], ev.ID.Hex())
 		}
 	}
-	require.Equal(t, 2, len(memEvents)-before)
+	require.Equal(t, 1, cards)
+	require.Equal(t, 3, len(memEvents)-before)
+}
+
+// A Confirmed session whose confirm of mine is logged but on no relay yet is
+// not over for the peer: withdraw reports it and keeps the card up.
+func TestWithdrawKeepsTheCardWhileMyConfirmIsPending(t *testing.T) {
+	w := setupWorld(t, "accept")
+	intentID, session := runToMatched(t, w)
+	alicePub := w.alice.Public()
+	publishFn = func(ctx context.Context, relays []string, ev nostr.Event) ([]string, error) {
+		if ev.PubKey == alicePub && ev.Tags.Find("p") != nil {
+			return nil, errors.New("relay down")
+		}
+		return memPublish(ctx, relays, ev)
+	}
+	gateLines = []string{"yes"}
+	_, err := runIntent(t, addRelay("confirm", session, "--as", "alice")...)
+	require.Error(t, err, "logged, not published")
+	gateLines = []string{"yes"}
+	_, err = runIntent(t, addRelay("confirm", session, "--as", "bob")...)
+	require.NoError(t, err)
+	_, _ = runIntent(t, addRelay("sync", "--as", "alice")...) // brings bob's confirm in; my resend fails
+	f, sess, err := loadSessionState(w.alice, intent2.Key{Intent: session[:64], Responder: w.bobHex})
+	require.NoError(t, err)
+	require.Equal(t, intent2.Confirmed, sess.State())
+	require.True(t, hasPending(f, sess.AppliedIDs()))
+	wd, err := runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
+	require.ErrorContains(t, err, "my closing message is logged but on no relay yet")
+	require.Empty(t, wd["card_tombstone"])
+}
+
+// via (01 §3.2): a published card passed the human gate, so it says human; a
+// respond says human only when a person runs it at an interactive terminal.
+func TestViaFollowsHowTheCommandRan(t *testing.T) {
+	w := setupWorld(t, "accept")
+	intentID := publishAlice(t, w)
+	memMu.Lock()
+	var card map[string]any
+	require.NoError(t, json.Unmarshal([]byte(memEvents[0].Content), &card))
+	memMu.Unlock()
+	require.Equal(t, "human", card["via"])
+
+	viaOf := func(session string) any {
+		f, err := LoadSession(w.bob, intent2.Key{Intent: session[:64], Responder: w.bobHex})
+		require.NoError(t, err)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(f.Log[0].Plain, &body))
+		return body["via"]
+	}
+	gateTTY = false // e.g. an agent running the command
+	resp, err := runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method")...)
+	require.NoError(t, err)
+	require.Equal(t, "agent", viaOf(resp["session"].(string)))
+
+	w2 := setupWorld(t, "accept")
+	intentID = publishAlice(t, w2) // gateTTY is true again: a person at the terminal
+	resp, err = runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w2.bobFile, "--fields", "method")...)
+	require.NoError(t, err)
+	w.bob, w.bobHex = w2.bob, w2.bobHex
+	require.Equal(t, "human", viaOf(resp["session"].(string)))
+}
+
+// peerInfo takes first-seen from the relation store, not from the session, and
+// leaves the invite chain unknown.
+func TestPeerInfoFirstSeenFromRelations(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	me, peer := nostr.Generate().Public(), nostr.Generate().Public()
+	f := SessionFile{Peer: peer.Hex(), IntentObservedAt: time.Now().Unix()}
+	pi := peerInfo(me.Hex(), f)
+	require.Equal(t, int64(0), pi.FirstSeenAt, "no stored contact: not the session's creation")
+	require.Nil(t, pi.Chain)
+	require.Equal(t, "stranger", pi.Relation)
+
+	db, err := storage.OpenDB()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	first := time.Now().Unix() - 30*86400
+	_, err = storage.NewRelationStore(db).Update(common.EncodeNpub(me), common.EncodeNpub(peer), first,
+		func(p storage.PeerRelation) (storage.PeerRelation, error) {
+			p.Relation.State = contact.Friend
+			return p, nil
+		})
+	require.NoError(t, err)
+	pi = peerInfo(me.Hex(), f)
+	require.Equal(t, first, pi.FirstSeenAt)
+	require.Equal(t, "friend", pi.Relation)
 }
 
 // openAny reads the p tag of my own message without a nil check: signedIntent

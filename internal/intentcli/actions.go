@@ -147,7 +147,12 @@ func respondCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"v": 2, "type": "respond", "intent": want, "fields": fields, "via": "agent"}
+			// via (01 §3.2): "human" when a person runs respond at an interactive terminal.
+			via := "agent"
+			if stdinIsTTY() && stdoutIsTTY() {
+				via = "human"
+			}
+			body := map[string]any{"v": 2, "type": "respond", "intent": want, "fields": fields, "via": via}
 			if len(ask) > 0 {
 				body["ask"] = ask
 			}
@@ -308,7 +313,7 @@ func withdrawCmd() *cli.Command {
 				if err == nil && sess.StateAt(nowFn()).Terminal() && hasPending(f, sess.AppliedIDs()) {
 					err = errors.Join(rerr, netErr(errors.New("my closing message is logged but on no relay yet")))
 				} else if err == nil && sess.StateAt(nowFn()) == intent2.Confirmed {
-					err = userErr(errors.New("confirmed by both sides: withdraw no longer applies"))
+					continue // over: withdraw does not apply, and it no longer keeps the card up
 				} else if err == nil && sess.StateAt(nowFn()).Terminal() {
 					continue // already over
 				}

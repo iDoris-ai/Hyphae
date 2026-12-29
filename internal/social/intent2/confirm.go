@@ -44,7 +44,7 @@ type ConfPeer struct {
 	Key         string    `json:"key"`
 	Name        string    `json:"name"`
 	Relation    string    `json:"relation"`
-	Chain       bool      `json:"chain"`
+	Chain       *bool     `json:"chain,omitempty"` // nil: not checked (the trial has no invite chain)
 	Score       ConfScore `json:"score"`
 	Attests     []string  `json:"attests"`
 	FirstSeenAt int64     `json:"first_seen_at"`
@@ -163,7 +163,7 @@ func dangerCodes(ws []Warning) []string {
 }
 
 var confirmLines = map[string][2][]string{
-	"meal":  {{"与对方互加为 Hyphae 好友", "人数够了以后建群并把对方拉进去"}, {"订位和结账请自己处理。"}},
+	"meal":  {{"与对方互加为 Hyphae 好友"}, {"订位和结账请自己处理。"}},
 	"trade": {{"与对方互加为 Hyphae 好友"}, {"付款不经过本协议。先验货，再付款；不要提前转账，不要扫对方发来的码。", "对方说的成色未经核实，请当面检查。"}},
 	"date":  {{"与对方互加为 Hyphae 好友，解除陌生人消息上限"}, {"对方的信息都是自述，未经核实。", "不要转账、借钱或跟着投资。", "第一次见面选白天的公共场所，把行程告诉一位朋友，自己往返。", "随时可以拉黑。"}},
 }
