@@ -239,6 +239,9 @@ func runKeyStoreTransaction(ks *types.KeyStore, mutate func(*types.KeyStore) err
 		if err != nil {
 			return err
 		}
+		if ks.StoreExists && !fresh.StoreExists { // never recreate it as a fresh plaintext file
+			return common.NewExitError(common.ErrCodeWriteConflict, errors.New("keystore was removed since it was loaded"))
+		}
 		if fresh.Encrypted && ks.MasterKey != nil {
 			if ok, _ := verifyMasterKey(fresh.Verification, *ks.MasterKey); ok {
 				fresh.MasterKey = ks.MasterKey
