@@ -415,3 +415,32 @@ type SessionFile struct {
 	Log              []LogEntry      `json:"log"`
 	RevealedSent     bool            `json:"revealed_sent"`
 }
+
+// ---- SaveRecordOnly (PR #420) ----
+
+// SaveRecordOnly stores a record that has no published card of its own (a
+// responder's record), leaving the event index untouched. rec must validate
+// at now. Saving the same record-only bytes again is a no-op; a reserved,
+// published or otherwise used iid is refused.
+func SaveRecordOnly(sk nostr.SecretKey, rec []byte, now int64) error {
+	r, err := intent2.ParseRecord(rec)
+	if err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	if !hexChars(r.IID, 32) || r.Principal.Key != sk.Public().Hex() {
+		return errors.New("intent store: record needs a hex iid and principal.key of this identity")
+	}
+	if err := r.Validate(now); err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	return update(sk, func(st *identityState) error {
+		if old, ok := st.Records[r.IID]; ok {
+			if len(old.Event) > 0 || old.Reserved != 0 || !bytes.Equal(old.Record, rec) {
+				return errors.New("intent store: iid is already reserved, published or used by another record")
+			}
+			return errUnchanged
+		}
+		st.Records[r.IID] = recordDisk{Record: json.RawMessage(rec)}
+		return nil
+	})
+}

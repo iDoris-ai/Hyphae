@@ -393,3 +393,44 @@ func TestReserveIIDBlocksSecondPublisher(t *testing.T) {
 		t.Fatalf("crashed publisher's reservation not released: %v", err)
 	}
 }
+
+// ---- SaveRecordOnly (PR #420) ----
+
+func TestSaveRecordOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	alice := nostr.Generate()
+	iid := strings.Repeat("ab", 16)
+	now := int64(1_700_000_000)
+	rec := recJSON(alice, iid, "")
+	if err := SaveRecordOnly(alice, rec, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRecordOnly(alice, rec, now); err != nil {
+		t.Fatalf("same record again: %v", err)
+	}
+	if err := SaveRecordOnly(alice, recJSON(alice, iid, `,"goal":"other"`), now); err == nil {
+		t.Fatal("another record took a used iid")
+	}
+	if err := SaveRecordOnly(nostr.Generate(), rec, now); err == nil {
+		t.Fatal("record of another principal saved")
+	}
+	if err := SaveRecordOnly(alice, recJSON(alice, strings.Repeat("ee", 16), ""), now+7200); err == nil {
+		t.Fatal("record that does not validate at now saved (expired)")
+	}
+	reserved := recJSON(alice, strings.Repeat("cd", 16), "")
+	if err := ReserveIID(alice, reserved, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRecordOnly(alice, reserved, now); err == nil {
+		t.Fatal("reserved iid taken as a record-only entry")
+	}
+	pub := strings.Repeat("ef", 16)
+	card, _ := json.Marshal(mustCard(t, alice, pub, 1_700_000_000))
+	pubRec := recJSON(alice, pub, "")
+	if err := SaveRecord(alice, pubRec, card); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRecordOnly(alice, pubRec, now); err == nil {
+		t.Fatal("published iid taken as a record-only entry")
+	}
+}
