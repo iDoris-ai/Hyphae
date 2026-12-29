@@ -68,7 +68,7 @@ var Cmd = &cli.Command{
 			}
 			secret = s
 		}
-		return run(ctx, port, secret, c.Root().Version)
+		return run(ctx, port, secret, c.Root())
 	},
 }
 
@@ -76,7 +76,7 @@ var Cmd = &cli.Command{
 // The listener opens only after the data directory and lock are ready, so
 // any 2xx from /health means the service is ready. The keystore is unlocked
 // in the background; readiness does not depend on it.
-func run(ctx context.Context, port int, secret, version string) error {
+func run(ctx context.Context, port int, secret string, root *cli.Command) error {
 	lock, err := daemon.AcquireHomeLock()
 	if err != nil {
 		if errors.Is(err, daemon.ErrHomeLocked) {
@@ -116,8 +116,10 @@ func run(ctx context.Context, port int, secret, version string) error {
 		case <-time.After(shutdownTimeout):
 		}
 	}()
+	h := newHandler(port, secret, root.Version, v)
+	h.root = root
 	srv := &http.Server{
-		Handler:           newHandler(port, secret, version, v),
+		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

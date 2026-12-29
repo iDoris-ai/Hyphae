@@ -18,6 +18,7 @@ import (
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/pkg/types"
+	"github.com/urfave/cli/v3"
 )
 
 const maxBodyBytes = 1 << 20
@@ -39,6 +40,7 @@ type handler struct {
 	health  healthBody
 	vault   *vault
 	mux     *http.ServeMux
+	root    *cli.Command // for GET /v1/contract; set by run
 }
 
 // newHandler serves GET /health without auth; with a secret, every other
@@ -172,6 +174,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // routes maps /v1 paths to handlers by method; each answers like the CLI --json.
 func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 	return map[string]map[string]http.HandlerFunc{
+		"/v1/contract":           {"GET": h.contract},
+		"/v1/relays":             {"GET": h.relayList, "PUT": h.relaySet},
+		"/v1/relays/info":        {"GET": h.relayInfo},
 		"/v1/unlock":             {"POST": h.unlock},
 		"/v1/identities":         {"GET": h.identityList, "POST": h.identityCreate},
 		"/v1/identities/default": {"POST": h.identityUse},
