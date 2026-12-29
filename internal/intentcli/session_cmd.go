@@ -147,6 +147,37 @@ func peerState(meHex, peerHex string) (contact.State, error) {
 	return p.Relation.State, err
 }
 
+// reserveStrangerSession counts a session I open with a stranger toward the
+// daily limit of new strangers (README decision 4, 01 §4.6). Only the side
+// that opens the session counts, as with a first direct message; my own
+// identities, contacts and friends are exempt. The slot is spent even if the
+// respond then fails to go out; retrying the same session costs nothing more.
+func (e *env) reserveStrangerSession(key intent2.Key, peerHex string) error {
+	mePK, err := common.ParsePublicKey(e.meHex)
+	if err != nil {
+		return err
+	}
+	peerPK, err := common.ParsePublicKey(peerHex)
+	if err != nil {
+		return err
+	}
+	// My own identities count as contacts: exempt, but a stored block holds.
+	peer, isContact := common.EncodeNpub(peerPK), false
+	for _, id := range e.ks.Identities {
+		isContact = isContact || id.Npub == peer
+	}
+	for _, c := range e.ks.Contacts {
+		isContact = isContact || c.Npub == peer
+	}
+	db, err := storage.OpenDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	err = storage.NewRelationStore(db).ReserveInitiation(common.EncodeNpub(mePK), peer, sessionName(key), isContact, nowFn())
+	return storage.SendRefusal(err, peer)
+}
+
 func peerBlocked(meHex, peerHex string) (bool, error) {
 	st, err := peerState(meHex, peerHex)
 	return err == nil && st == contact.Blocked, err

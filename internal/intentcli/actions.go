@@ -126,6 +126,10 @@ func respondCmd() *cli.Command {
 				}
 				raw = old.Record // same record, maybe other spacing: keep the stored bytes
 			}
+			// Last check before anything is stored or sent (README decision 4).
+			if err := e.reserveStrangerSession(key, author); err != nil {
+				return err
+			}
 			// The responder has no card of its own: store the record as-is.
 			if err := SaveRecordOnly(e.sk, raw, nowFn()); err != nil {
 				return err
