@@ -292,42 +292,22 @@ Contacts are stored locally and mapped to their npubs.`,
 				jsonMode := common.JSONMode(c)
 				nickname := c.String("nickname")
 				npub := c.String("npub")
-				if nickname == "" || npub == "" {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--nickname and --npub are required"))
-				}
-				if _, err := common.ParsePublicKey(npub); err != nil {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--npub must be a valid public key"))
+				if err := ValidateContactInput(nickname, npub); err != nil {
+					return err
 				}
 				ks, err := LoadKeyStore()
 				if err != nil {
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
-
-				role := types.Role(c.String("role"))
-				if role != types.RoleHuman && role != types.RoleAgent {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("invalid --role %q: must be %q or %q", role, types.RoleHuman, types.RoleAgent))
-				}
-
-				if err := AddContactWithRole(ks, nickname, npub, role); err != nil {
+				data, err := AddContactData(ks, nickname, npub, types.Role(c.String("role")))
+				if err != nil {
 					return err
-				}
-
-				actor := ks.DefaultIdentity
-				if actor == "" {
-					actor = "unknown"
-				}
-				if err := audit.LogAction(actor, audit.ActionContactAdded, map[string]any{"nickname": nickname, "npub": ks.Contacts[nickname].Npub}); err != nil {
-					fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", err)
 				}
 
 				green := color.New(color.FgGreen).SprintFunc()
 				yellow := color.New(color.FgYellow).SprintFunc()
 
-				common.Emit(jsonMode, map[string]string{
-					"nickname": nickname,
-					"npub":     ks.Contacts[nickname].Npub,
-					"role":     role.String(),
-				}, func() {
+				common.Emit(jsonMode, data, func() {
 					fmt.Printf("✅ Added contact '%s'\n", green(nickname))
 					fmt.Printf("   Npub: %s\n", yellow(npub))
 				})
@@ -345,22 +325,8 @@ Contacts are stored locally and mapped to their npubs.`,
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
 
-				contacts := ListContacts(ks)
-				type contactEntry struct {
-					Nickname string `json:"nickname"`
-					Npub     string `json:"npub"`
-					Role     string `json:"role"`
-				}
-				entries := make([]contactEntry, 0, len(contacts))
-				for _, contact := range contacts {
-					entries = append(entries, contactEntry{
-						Nickname: contact.Nickname,
-						Npub:     contact.Npub,
-						Role:     contact.Role.String(),
-					})
-				}
-
-				common.Emit(jsonMode, entries, func() {
+				contacts := ContactViews(ks)
+				common.Emit(jsonMode, contacts, func() {
 					if len(contacts) == 0 {
 						fmt.Println("No contacts found. Add one with:")
 						fmt.Println("  hyphae contact add --nickname <name> --npub <npub>")
@@ -373,7 +339,7 @@ Contacts are stored locally and mapped to their npubs.`,
 
 					for _, contact := range contacts {
 						npubShort := contact.Npub[:20] + "..."
-						fmt.Fprintf(w, "%s\t%s\t%s\n", contact.Nickname, npubShort, contact.Role.String())
+						fmt.Fprintf(w, "%s\t%s\t%s\n", contact.Nickname, npubShort, contact.Role)
 					}
 					w.Flush()
 				})
