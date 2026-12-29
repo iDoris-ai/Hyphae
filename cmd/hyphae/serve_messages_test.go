@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -150,4 +152,52 @@ func TestServeSendMatchesCLI(t *testing.T) {
 	got := run("agent", "msg", "--to", "nobody", "--content", "hi")
 	assert.NotEqual(t, 0, got.code)
 	assert.JSONEq(t, strings.TrimSpace(got.stderr), body)
+}
+
+// GET and DELETE /v1/outbox answer like `storage outbox list|clear --json`.
+// The keystore is encrypted and serve has no keychain, so it stays locked:
+// the outbox needs no key.
+func TestServeOutboxMatchesCLI(t *testing.T) {
+	data, port := dataDir(t), freePort(t)
+	run := func(args ...string) storageInfoCLIResult {
+		return runScrubbed(t, t.TempDir(), data, append([]string{"--json", "--data-dir", data}, args...)...)
+	}
+	cli := func(args ...string) string {
+		got := run(args...)
+		require.Equal(t, 0, got.code, got.stderr)
+		return got.stdout
+	}
+	withPassword := func(args ...string) string {
+		cmd := exec.Command(hyphaeBinary, append([]string{"--json", "--data-dir", data}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LANG=C"}
+		cmd.Stdin = strings.NewReader("pw\n")
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return string(out)
+	}
+	withPassword("identity", "create", "--nickname", "alice", "--password-stdin")
+	cli("relay", "set", "-r", "ws://127.0.0.1:1") // nothing listens: the send stays queued
+	assert.Contains(t, withPassword("agent", "msg", "--to", "alice", "--content", "hi", "--password-stdin"), `"queued_for_retry":true`)
+	startServe(t, data, port, strings.NewReader("s3cret\n"), "--launch-secret-stdin")
+	waitHealthy(t, port)
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	require.NoError(t, err)
+	health, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.Contains(t, string(health), `"locked":true`)
+	api := servePortAPI(t, port)
+	same := func(method, path string, args ...string) {
+		t.Helper()
+		code, body := api(method, path, "")
+		require.Equal(t, 200, code, body)
+		assert.JSONEq(t, strings.TrimSpace(cli(args...)), body, "%s %s", method, path)
+	}
+	same("GET", "/v1/outbox", "storage", "outbox", "list")
+	same("GET", "/v1/outbox?failed_only=true", "storage", "outbox", "list", "--failed-only")
+	same("DELETE", "/v1/outbox?failed=true&min_failures=100", "storage", "outbox", "clear", "--failed", "--yes", "--min-failures", "100")
+
+	code, body := api("DELETE", "/v1/outbox?failed=true&min_failures=1", "")
+	require.Equal(t, 200, code, body)
+	assert.JSONEq(t, `{"removed":1,"remaining":0}`, string(envelopeData(t, body)))
+	same("GET", "/v1/outbox", "storage", "outbox", "list")
 }

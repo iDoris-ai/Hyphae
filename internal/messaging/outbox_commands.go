@@ -44,7 +44,14 @@ var outboxListCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		jsonMode := common.JSONMode(c)
+		if common.JSONMode(c) {
+			entries, err := OutboxListData(c.Bool("failed-only"))
+			if err != nil {
+				return err
+			}
+			common.Emit(true, entries, nil)
+			return nil
+		}
 		ob, err := LoadOutbox()
 		if err != nil {
 			return fmt.Errorf("failed to load outbox: %w", err)
@@ -70,21 +77,6 @@ var outboxListCmd = &cli.Command{
 		idCount := make(map[string]int, len(ob.Entries))
 		for _, e := range ob.Entries {
 			idCount[e.ID]++
-		}
-		if jsonMode {
-			result := make([]outboxListEntry, 0, len(entries))
-			for _, e := range entries {
-				result = append(result, outboxListEntry{
-					ID: displayOutboxID(e.ID), RecipientNpub: e.RecipientNpub,
-					Relays: nonNilStrings(e.Relays), Status: e.Status,
-					RetryCount: e.RetryCount, MaxRetries: e.MaxRetries,
-					CreatedAt: e.CreatedAt, LastAttempt: e.LastAttempt,
-					DuplicateID: idCount[e.ID] > 1,
-					Stuck:       e.Status == "pending" && e.RetryCount >= e.MaxRetries,
-				})
-			}
-			common.Emit(true, result, nil)
-			return nil
 		}
 		if len(entries) == 0 {
 			fmt.Println("📭 Outbox is empty (or nothing matches --failed-only)")
@@ -116,6 +108,40 @@ var outboxListCmd = &cli.Command{
 		w.Flush()
 		return nil
 	},
+}
+
+// OutboxListData is the data of `storage outbox list --json`; failedOnly keeps
+// entries that are failed or stuck pending with retries exhausted.
+func OutboxListData(failedOnly bool) ([]outboxListEntry, error) {
+	ob, err := LoadOutbox()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	// Outbox entries are keyed by ID for status/retry updates
+	// (UpdateOutboxStatus/IncrementOutboxRetry), but IDs are not
+	// guaranteed unique -- an event that failed to sign keeps a
+	// zero-value ID, and every such entry collides on the same ID.
+	// Flagging duplicates here is what makes that visible instead of
+	// a silent footgun.
+	idCount := make(map[string]int, len(ob.Entries))
+	for _, e := range ob.Entries {
+		idCount[e.ID]++
+	}
+	result := make([]outboxListEntry, 0, len(ob.Entries))
+	for _, e := range ob.Entries {
+		if failedOnly && !isFailedOrStuck(e) {
+			continue
+		}
+		result = append(result, outboxListEntry{
+			ID: displayOutboxID(e.ID), RecipientNpub: e.RecipientNpub,
+			Relays: nonNilStrings(e.Relays), Status: e.Status,
+			RetryCount: e.RetryCount, MaxRetries: e.MaxRetries,
+			CreatedAt: e.CreatedAt, LastAttempt: e.LastAttempt,
+			DuplicateID: idCount[e.ID] > 1,
+			Stuck:       e.Status == "pending" && e.RetryCount >= e.MaxRetries,
+		})
+	}
+	return result, nil
 }
 
 type outboxListEntry struct {
@@ -171,57 +197,9 @@ var outboxClearCmd = &cli.Command{
 			}
 		}
 
-		ob, err := LoadOutbox()
+		ob, toClear, retainedGroup, err := outboxClearPlan(minFailures)
 		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-		retainGroup, err := outboxRetainsGroupEvidence()
-		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-		needsQueueIDs := false
-		for _, entry := range ob.Entries {
-			if clearSkipsGroupEvidence(entry, retainGroup) {
-				continue
-			}
-			if isOutboxClearable(entry, minFailures) && entry.QueueID == "" {
-				needsQueueIDs = true
-				break
-			}
-		}
-		if needsQueueIDs {
-			ob, err = UpdateOutbox(func(latest *types.Outbox) error {
-				for i := range latest.Entries {
-					entry := &latest.Entries[i]
-					if clearSkipsGroupEvidence(*entry, retainGroup) {
-						continue
-					}
-					if isOutboxClearable(*entry, minFailures) && entry.QueueID == "" {
-						queueID, err := newOutboxQueueID()
-						if err != nil {
-							return err
-						}
-						entry.QueueID = queueID
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("failed to prepare outbox clear snapshot: %w", err)
-			}
-		}
-
-		toClear := make([]types.OutboxEntry, 0)
-		var retainedGroup []types.OutboxEntry
-		for _, e := range ob.Entries {
-			if !isOutboxClearable(e, minFailures) {
-				continue
-			}
-			if clearSkipsGroupEvidence(e, retainGroup) {
-				retainedGroup = append(retainedGroup, e)
-				continue
-			}
-			toClear = append(toClear, e)
+			return err
 		}
 
 		if len(toClear) == 0 {
@@ -265,6 +243,83 @@ var outboxClearCmd = &cli.Command{
 		fmt.Printf("✅ Removed %d entr%s; %d remain\n", removed, plural(removed), len(updated.Entries))
 		return nil
 	},
+}
+
+// outboxClearPlan picks the entries `clear --failed` removes, first giving
+// each a queue ID so the removal cannot hit an entry enqueued since. Group
+// entries whose evidence a typed rewrite would drop are kept, in retainedGroup.
+func outboxClearPlan(minFailures int) (ob *types.Outbox, toClear, retainedGroup []types.OutboxEntry, err error) {
+	ob, err = LoadOutbox()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	retainGroup, err := outboxRetainsGroupEvidence()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	needsQueueIDs := false
+	for _, entry := range ob.Entries {
+		if clearSkipsGroupEvidence(entry, retainGroup) {
+			continue
+		}
+		if isOutboxClearable(entry, minFailures) && entry.QueueID == "" {
+			needsQueueIDs = true
+			break
+		}
+	}
+	if needsQueueIDs {
+		ob, err = UpdateOutbox(func(latest *types.Outbox) error {
+			for i := range latest.Entries {
+				entry := &latest.Entries[i]
+				if clearSkipsGroupEvidence(*entry, retainGroup) {
+					continue
+				}
+				if isOutboxClearable(*entry, minFailures) && entry.QueueID == "" {
+					queueID, err := newOutboxQueueID()
+					if err != nil {
+						return err
+					}
+					entry.QueueID = queueID
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to prepare outbox clear snapshot: %w", err)
+		}
+	}
+
+	toClear = make([]types.OutboxEntry, 0)
+	for _, e := range ob.Entries {
+		if !isOutboxClearable(e, minFailures) {
+			continue
+		}
+		if clearSkipsGroupEvidence(e, retainGroup) {
+			retainedGroup = append(retainedGroup, e)
+			continue
+		}
+		toClear = append(toClear, e)
+	}
+	return ob, toClear, retainedGroup, nil
+}
+
+// OutboxClearData is the data of `storage outbox clear --failed --yes --json`.
+func OutboxClearData(minFailures int) (map[string]int, error) {
+	if minFailures < 1 {
+		return nil, common.NewExitError(common.ErrCodeUser, fmt.Errorf("--min-failures must be at least 1"))
+	}
+	ob, toClear, retainedGroup, err := outboxClearPlan(minFailures)
+	if err != nil {
+		return nil, err
+	}
+	if len(toClear) == 0 {
+		return clearResult(0, len(ob.Entries), len(retainedGroup)), nil
+	}
+	updated, removed, err := clearConfirmedOutboxEntries(toClear)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save outbox: %w", err)
+	}
+	return clearResult(removed, len(updated.Entries), countMatchingGroup(updated, retainedGroup)), nil
 }
 
 // isOutboxClearable decides whether an entry qualifies for `clear --failed`.
