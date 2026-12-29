@@ -33,7 +33,7 @@ func TestSessionAppendAndReplay(t *testing.T) {
 	if err := SaveSession(me, f); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"k":"v"},"via":"agent"}`
+	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
 	msg := mustMessage(t, bob, alice.Public(), body, now+2)
 	key := intent2.Key{Intent: card.ID.Hex(), Responder: bob.Public().Hex()}
 	if err := AppendEvent(me, key, msg, nil, int64(now+2)); err == nil {
@@ -81,7 +81,7 @@ func TestReplayOutOfOrderAndVoid(t *testing.T) {
 	}
 	acceptABody := `{"v":2,"type":"accept","intent":"` + id + `"}`
 	acceptBBody := `{"v":2,"type":"accept","intent":"` + id + `"}`
-	respondBody := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"k":"v"},"via":"agent"}`
+	respondBody := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	acceptA := mustMessage(t, alice, bob.Public(), acceptABody, now+3)
 	acceptB := mustMessage(t, bob, alice.Public(), acceptBBody, now+4)
 	respond := mustMessage(t, bob, alice.Public(), respondBody, now+2)
@@ -96,8 +96,8 @@ func TestReplayOutOfOrderAndVoid(t *testing.T) {
 		t.Fatalf("out of order: state %v pending %d err %v", s.State(), len(pending), err)
 	}
 
-	propABody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"price":1}}`
-	propBBody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"price":2}}`
+	propABody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"budget":1}}`
+	propBBody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"budget":2}}`
 	propA := mustMessage(t, alice, bob.Public(), propABody, now+5)
 	propB := mustMessage(t, bob, alice.Public(), propBBody, now+6)
 	f.Log = []LogEntry{
@@ -133,7 +133,7 @@ func TestPendingCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := intent2.Key{Intent: card.ID.Hex(), Responder: bob.Public().Hex()}
-	body := `{"v":2,"type":"disclose","intent":"` + card.ID.Hex() + `","round":1,"fields":{"k":"v"}}`
+	body := `{"v":2,"type":"disclose","intent":"` + card.ID.Hex() + `","round":1,"fields":{"split":"aa"}}`
 	var first nostr.Event
 	for i := 0; i < maxPending; i++ {
 		ev := mustMessage(t, bob, alice.Public(), body, now+nostr.Timestamp(i+1))
@@ -232,7 +232,7 @@ func TestReplayMatchedClockIsSigned(t *testing.T) {
 
 func TestTooEarlyAppliesWhenDue(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
-	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"k":"v"},"via":"agent"}`
+	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
 	ev := mustMessage(t, bob, alice.Public(), body, now+10000)
 	if err := AppendEvent(alice, key, ev, []byte(body), int64(now+1)); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestTooEarlyAppliesWhenDue(t *testing.T) {
 
 func TestAppendRejectsForeignAndMismatched(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
-	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"k":"v"},"via":"agent"}`
+	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
 	carol := nostr.Generate()
 	if err := AppendEvent(alice, key, mustMessage(t, carol, alice.Public(), body, now+1), []byte(body), int64(now+1)); err == nil {
 		t.Fatal("outsider's event stored")
@@ -263,7 +263,7 @@ func TestAppendRejectsForeignAndMismatched(t *testing.T) {
 		t.Fatal("event for another intent stored")
 	}
 	ev := mustMessage(t, bob, alice.Public(), body, now+1)
-	swapped := strings.Replace(body, `"v"}`, `"w"}`, 1)
+	swapped := strings.Replace(body, `"aa"}`, `"host"}`, 1)
 	if err := AppendEvent(alice, key, ev, []byte(swapped), int64(now+1)); err == nil {
 		t.Fatal("plain that is not the event's content stored")
 	}
@@ -294,7 +294,7 @@ func TestSaveSessionKeepsLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"k":"v"},"via":"agent"}`
+	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
 	if err := AppendEvent(alice, key, mustMessage(t, bob, alice.Public(), body, now+1), []byte(body), int64(now+1)); err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestNeverApplicableNotStored(t *testing.T) {
 func TestRedeliveredRejectedKeepsOrder(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
 	prop := func(price string, at nostr.Timestamp) (nostr.Event, string) {
-		body := `{"v":2,"type":"propose","intent":"` + card.ID.Hex() + `","terms":{"price":` + price + `}}`
+		body := `{"v":2,"type":"propose","intent":"` + card.ID.Hex() + `","terms":{"budget":` + price + `}}`
 		return mustMessage(t, alice, bob.Public(), body, at), body
 	}
 	p1, b1 := prop("1", now+1)
@@ -410,7 +410,7 @@ func TestFullLogStillTakesApplyingEvent(t *testing.T) {
 	maxLog = 1
 	id := card.ID.Hex()
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
-	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"k":"v"},"via":"agent"}`
+	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), acc, now+1), []byte(acc), int64(now+1)); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestTooEarlyRetriedBeforeLaterEntry(t *testing.T) {
 	card := mustCardExp(t, alice, iid, now, int64(now)+86400)
 	raw, _ := json.Marshal(card)
 	id := card.ID.Hex()
-	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"k":"v"},"via":"agent"}`
+	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
 	conf := `{"v":2,"type":"confirm","intent":"` + id + `"}`
 	wd := `{"v":2,"type":"withdraw","intent":"` + id + `"}`
@@ -474,7 +474,7 @@ func TestEarlyConfirmAppliesBeforeDeadline(t *testing.T) {
 	card := mustCardExp(t, alice, strings.Repeat("ab", 16), now, int64(now)+7*86400)
 	raw, _ := json.Marshal(card)
 	id := card.ID.Hex()
-	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"k":"v"},"via":"agent"}`
+	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
 	conf := `{"v":2,"type":"confirm","intent":"` + id + `"}`
 	reveal := `{"v":2,"type":"reveal","intent":"` + id + `","fields":{"k":"v"}}`
@@ -545,7 +545,7 @@ func TestSessionOnReservedIIDRefused(t *testing.T) {
 // which is when Apply first accepts it.
 func TestDueAtExactlyNow(t *testing.T) {
 	alice, bob, card, key, now := sessionFixture(t)
-	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"k":"v"},"via":"agent"}`
+	body := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
 	if err := AppendEvent(alice, key, mustMessage(t, bob, alice.Public(), body, now+1000), []byte(body), int64(now+1)); err != nil {
 		t.Fatal(err)
 	}

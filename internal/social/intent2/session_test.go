@@ -20,8 +20,10 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	// An unknown scenario ("lab"): the state-machine tests use free-form
+	// fields; the dictionary checks are tested in session_dict_test.go.
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer": `{"price":450000,"cur":"cny"}`,
+		"category": `"lab"`, "offer": `{"price":450000,"cur":"cny"}`,
 	})))
 	if err != nil {
 		t.Fatal(err)
@@ -124,10 +126,10 @@ func TestNewSession(t *testing.T) {
 
 func TestRespond(t *testing.T) {
 	h := newHarness(t)
-	h.bad(pkA, t0+10, respond(), ErrRejected) // author cannot respond to own intent
+	h.bad(pkA, t0+10, respond(), ErrVoid) // author cannot respond to own intent
 	h.bad(pkC, t0+10, respond(), ErrNotParty)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, respond(), ErrRejected) // only once
+	h.bad(pkB, t0+10, respond(), ErrVoid) // only once
 	if v := h.s.View(1); v["k"] != "v" {
 		t.Errorf("respond fields not in B's view: %v", v)
 	}
@@ -153,7 +155,7 @@ func TestDisclosureAlternates(t *testing.T) {
 	h.ok(pkB, respond(), Responded)
 	h.ok(pkA, disclose(1, `"a":1`), Disclosing)
 	h.bad(pkA, t0+10, disclose(2, ""), ErrRejected) // B has not sent round 1
-	h.bad(pkA, t0+10, disclose(1, ""), ErrRejected) // repeat of own round
+	h.bad(pkA, t0+10, disclose(1, ""), ErrVoid)     // repeat of own round
 	h.bad(pkB, t0+10, disclose(2, ""), ErrRejected) // skipping round 1
 	h.ok(pkB, disclose(1, `"b":2`), Disclosing)
 	h.ok(pkB, disclose(2, `"b2":3`), Disclosing) // A has sent round 1
@@ -171,7 +173,7 @@ func TestDisclosureAlternates(t *testing.T) {
 func TestChangedClaim(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, ref("respond", `,"fields":{"k":"v2"},"via":"agent"`), ErrRejected) // respond only once
+	h.bad(pkB, t0+10, ref("respond", `,"fields":{"k":"v2"},"via":"agent"`), ErrVoid) // respond only once
 	h.ok(pkA, disclose(1, `"k":"a"`), Disclosing)
 	h.ok(pkB, disclose(1, `"k":"b"`), Disclosing)
 	h.ok(pkA, disclose(2, `"k":"c"`), Disclosing) // A changed k from a to c
@@ -198,8 +200,10 @@ func parseMsg(t *testing.T, n int, author string, at int64, content string) Mess
 
 func newSession(t *testing.T) *Session {
 	t.Helper()
+	// An unknown scenario ("lab"): the state-machine tests use free-form
+	// fields; the dictionary checks are tested in session_dict_test.go.
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer": `{"price":450000,"cur":"cny"}`,
+		"category": `"lab"`, "offer": `{"price":450000,"cur":"cny"}`,
 	})))
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +219,8 @@ func TestDeclineAllowedAtCap(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	h.s.counts[1] = MaxMessages                        // white-box: valid play cannot reach 16
-	h.bad(pkB, t0+10, disclose(1, ""), ErrRejected)    // still capped
-	h.bad(pkB, t0+10, acceptNoProp, ErrRejected)       // accept counts toward the cap
+	h.bad(pkB, t0+10, disclose(1, ""), ErrVoid)        // still capped: final
+	h.bad(pkB, t0+10, acceptNoProp, ErrVoid)           // accept counts toward the cap
 	h.ok(pkB, declineMsg(`,"code":"terms"`), Declined) // decline is always allowed
 	// ...also from Matched at the cap.
 	h2 := newHarness(t)
@@ -233,7 +237,7 @@ func TestAcceptRules(t *testing.T) {
 	h.ok(pkB, respond(), Responded)
 	h.bad(pkA, t0+10, acceptMsg(`,"proposal":`+q(id(50))), ErrRejected) // no proposal yet
 	h.ok(pkB, acceptNoProp, Responded)                                  // accept the public card
-	h.bad(pkB, t0+10, acceptNoProp, ErrRejected)                        // once per side
+	h.bad(pkB, t0+10, acceptNoProp, ErrVoid)                            // once per side
 	h.ok(pkA, acceptNoProp, Matched)                                    // both accepted, no proposal
 	if got := h.s.MatchedProposal(); got != "" {
 		t.Errorf("matched proposal = %q, want empty", got)
@@ -256,7 +260,7 @@ func TestDeclineAndWithdraw(t *testing.T) {
 	h.ok(pkA, withdraw, Withdrawn)
 	h = newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, withdraw, ErrRejected)
+	h.bad(pkB, t0+10, withdraw, ErrVoid) // only A, ever
 	h.ok(pkA, disclose(1, ""), Disclosing)
 	h.ok(pkA, withdraw, Withdrawn)
 }
@@ -312,8 +316,8 @@ func TestTerminalStatesRejectEverything(t *testing.T) {
 func TestMessageCap(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.s.counts[1] = MaxMessages // white-box: valid play cannot reach 16
-	h.bad(pkB, t0+10, disclose(1, ""), ErrRejected)
+	h.s.counts[1] = MaxMessages                 // white-box: valid play cannot reach 16
+	h.bad(pkB, t0+10, disclose(1, ""), ErrVoid) // final, not queued for retry
 	if c := h.s.Counts(1); c != MaxMessages {
 		t.Errorf("B count = %d", c)
 	}
@@ -341,7 +345,7 @@ func TestExpiry(t *testing.T) {
 func newLongHarness(t *testing.T) *harness {
 	t.Helper()
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer":      `{"price":450000}`,
+		"category": `"lab"`, "offer": `{"price":450000}`,
 		"expires_at": fmt.Sprint(t0 + MaxLifetime),
 	})))
 	if err != nil {

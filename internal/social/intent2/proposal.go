@@ -23,10 +23,21 @@ func (s *Session) CurrentProposal() (id string, terms map[string]any, by int, ok
 // as "not yet" and may be replayed later. No side proposes twice in a row
 // (not even after its own proposal lapsed: a crossing could still void it), a side whose accept stands may not
 // propose at all (rule 4: the other side's accept may already be on its way),
-// each side is capped at MaxProposals, and a new proposal voids all earlier
-// accepts.
+// each side is capped at MaxProposals, terms must be term-usable dictionary
+// keys with valid values, and a new proposal voids all earlier accepts. A
+// proposal on the current chain tail that breaks one of these rules is void:
+// nothing that arrives later can make it valid.
 func (s *Session) applyPropose(side int, id string, b *Propose) bool {
-	if s.state != Responded && s.state != Disclosing && s.state != Proposing || s.accepted[side] {
+	if s.state != Responded && s.state != Disclosing && s.state != Proposing {
+		if s.state == Matched { // Matched never goes back to negotiating
+			s.void[id] = true
+		}
+		return false
+	}
+	if s.accepted[side] { // rule 4; with another base, a newer proposal may void that accept first
+		if b.Base == s.propID {
+			s.void[id] = true
+		}
 		return false
 	}
 	inBase := b.Base // "" for a full-terms proposal: its predecessor is the empty chain start
@@ -56,7 +67,8 @@ func (s *Session) applyPropose(side int, id string, b *Propose) bool {
 	default:
 		return false
 	}
-	if len(terms) < 1 || len(terms) > MaxTerms || s.propBy == side || s.propCount[side] >= MaxProposals {
+	if len(terms) < 1 || len(terms) > MaxTerms || s.propBy == side || s.propCount[side] >= MaxProposals || !s.termsOK(terms) {
+		s.void[id] = true
 		return false
 	}
 	// Accepts of the superseded proposal (or the card) become void, exactly as

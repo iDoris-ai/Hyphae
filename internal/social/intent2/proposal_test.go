@@ -39,30 +39,30 @@ func TestCounterProposal(t *testing.T) {
 		t.Errorf("spot not unset: %v", terms)
 	}
 	// Unsetting everything is rejected: terms must keep 1..16 keys.
-	h.bad(pkA, t0+10, proposeCounter(p2.Envelope.ID, `"unset":["price","cur"]`), ErrRejected)
+	h.bad(pkA, t0+10, proposeCounter(p2.Envelope.ID, `"unset":["price","cur"]`), ErrVoid)
 }
 
 func TestConsecutiveProposalRejected(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	p1 := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
-	h.bad(pkA, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrRejected) // same side twice in a row
+	h.bad(pkA, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrVoid) // same side twice in a row: never
 	p2 := h.ok(pkB, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), Proposing)
-	h.bad(pkB, t0+10, proposeCounter(p2.Envelope.ID, `"set":{"price":3}`), ErrRejected)
+	h.bad(pkB, t0+10, proposeCounter(p2.Envelope.ID, `"set":{"price":3}`), ErrVoid)
 }
 
 func TestProposalCap(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	// Alternate so no side proposes twice in a row: A,B,A,B,A,B -> both hit 3.
-	p := h.ok(pkA, proposeTerms(`{"p":1}`), Proposing)                             // A1
-	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":2}`), Proposing)       // B1
-	p = h.ok(pkA, proposeCounter(p.Envelope.ID, `"set":{"p":3}`), Proposing)       // A2
-	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":4}`), Proposing)       // B2
-	p = h.ok(pkA, proposeCounter(p.Envelope.ID, `"set":{"p":5}`), Proposing)       // A3
-	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":6}`), Proposing)       // B3
-	h.bad(pkA, t0+10, proposeCounter(p.Envelope.ID, `"set":{"p":7}`), ErrRejected) // A over cap
-	h.bad(pkB, t0+10, proposeCounter(p.Envelope.ID, `"set":{"p":8}`), ErrRejected) // B over cap
+	p := h.ok(pkA, proposeTerms(`{"p":1}`), Proposing)                         // A1
+	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":2}`), Proposing)   // B1
+	p = h.ok(pkA, proposeCounter(p.Envelope.ID, `"set":{"p":3}`), Proposing)   // A2
+	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":4}`), Proposing)   // B2
+	p = h.ok(pkA, proposeCounter(p.Envelope.ID, `"set":{"p":5}`), Proposing)   // A3
+	p = h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"p":6}`), Proposing)   // B3
+	h.bad(pkA, t0+10, proposeCounter(p.Envelope.ID, `"set":{"p":7}`), ErrVoid) // A over cap
+	h.bad(pkB, t0+10, proposeCounter(p.Envelope.ID, `"set":{"p":8}`), ErrVoid) // B over cap
 }
 
 func TestCrossingFirstProposalsBothOrders(t *testing.T) {
@@ -158,7 +158,7 @@ func TestAcceptProposalAndStale(t *testing.T) {
 	h.bad(pkA, t0+10, acceptMsg(`,"proposal":`+q(p1.Envelope.ID)), ErrVoid) // superseded
 	// The proposer may accept its own proposal (rule 3).
 	h.ok(pkB, acceptMsg(`,"proposal":`+q(p2.Envelope.ID)), Proposing)
-	h.bad(pkB, t0+10, acceptMsg(`,"proposal":`+q(p2.Envelope.ID)), ErrRejected) // once
+	h.bad(pkB, t0+10, acceptMsg(`,"proposal":`+q(p2.Envelope.ID)), ErrVoid) // once
 	h.ok(pkA, acceptMsg(`,"proposal":`+q(p2.Envelope.ID)), Matched)
 	if got := h.s.MatchedProposal(); got != p2.Envelope.ID {
 		t.Errorf("matched proposal = %q, want %q", got, p2.Envelope.ID)
@@ -172,12 +172,15 @@ func TestStandingAcceptBlocksPropose(t *testing.T) {
 	h.ok(pkB, respond(), Responded)
 	p1 := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
 	h.ok(pkB, acceptMsg(`,"proposal":`+q(p1.Envelope.ID)), Proposing)
-	h.bad(pkB, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrRejected)
+	// On the current proposal it can never apply (rule 4): void, not queued.
+	h.bad(pkB, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrVoid)
+	// With a base not yet seen, a newer proposal may first void the accept.
+	h.bad(pkB, t0+10, proposeCounter(id(77), `"set":{"price":2}`), ErrRejected)
 	// Card accept stands too.
 	h2 := newHarness(t)
 	h2.ok(pkB, respond(), Responded)
 	h2.ok(pkB, acceptNoProp, Responded)
-	h2.bad(pkB, t0+10, proposeTerms(`{"price":2}`), ErrRejected)
+	h2.bad(pkB, t0+10, proposeTerms(`{"price":2}`), ErrVoid)
 	// A's accept, possibly already in flight, matches on every replica.
 	h.ok(pkA, acceptMsg(`,"proposal":`+q(p1.Envelope.ID)), Matched)
 }
@@ -229,12 +232,12 @@ func TestConfirm(t *testing.T) {
 	p := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
 	h.ok(pkB, acceptMsg(`,"proposal":`+q(p.Envelope.ID)), Proposing)
 	h.ok(pkA, acceptMsg(`,"proposal":`+q(p.Envelope.ID)), Matched)
-	h.bad(pkA, t0+10, ref("confirm", `,"proposal":`+q(id(999))), ErrRejected) // wrong proposal
+	h.bad(pkA, t0+10, ref("confirm", `,"proposal":`+q(id(999))), ErrVoid) // wrong proposal
 	h.ok(pkA, ref("confirm", `,"proposal":`+q(p.Envelope.ID)), Matched)
 	if !h.s.Confirmed(0) || h.s.Confirmed(1) {
 		t.Error("confirmed flags wrong")
 	}
-	h.bad(pkA, t0+10, ref("confirm", `,"proposal":`+q(p.Envelope.ID)), ErrRejected) // once per side
+	h.bad(pkA, t0+10, ref("confirm", `,"proposal":`+q(p.Envelope.ID)), ErrVoid) // once per side
 	h.ok(pkB, ref("confirm", `,"proposal":`+q(p.Envelope.ID)), Confirmed)
 	// Reveal only after Confirmed.
 	h2 := newHarness(t)
@@ -245,7 +248,7 @@ func TestConfirm(t *testing.T) {
 	h2.ok(pkA, confirmNoProp, Matched)
 	h2.ok(pkB, confirmNoProp, Confirmed)
 	h2.ok(pkA, reveal, Confirmed)
-	h2.bad(pkA, t0+10, reveal, ErrRejected) // once per side
+	h2.bad(pkA, t0+10, reveal, ErrVoid) // once per side
 	h2.ok(pkB, reveal, Confirmed)
 	if r := h2.s.Revealed(0); r["contact"] != "wx" {
 		t.Errorf("A revealed = %v", r)
@@ -289,7 +292,7 @@ func TestValidUntilIsAcceptDeadline(t *testing.T) {
 	h.bad(pkB, t0+200, acceptNoProp, ErrVoid)
 	// The proposer may not counter itself, even after the lapse (a crossing
 	// could still void its proposal); the other side may counter it.
-	h.bad(pkA, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), ErrRejected)
+	h.bad(pkA, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), ErrVoid)
 	m := h.msg(pkB, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`))
 	if err := h.s.Apply(m, t0+101); err != nil {
 		t.Fatalf("counter of a lapsed proposal: %v", err)

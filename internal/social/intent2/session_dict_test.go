@@ -21,6 +21,57 @@ func tradeHarness(t *testing.T) *harness {
 	return &harness{t: t, s: s, n: 1}
 }
 
+// Terms must be term-usable dictionary keys with valid term values (02).
+func TestProposeTermsCheckedAgainstDictionary(t *testing.T) {
+	h := tradeHarness(t)
+	h.ok(pkB, respond2(`"inspect":true`), Responded)
+	for _, terms := range []string{
+		`{"price":420000,"color":"red"}`, // unknown key
+		`{"price":420000,"item":"x"}`,    // offer-only, not a term
+		`{"contact":"wx"}`,               // reveal-only
+		`{"method":"pickup"}`,            // not in the enum
+		`{"method":["meet"]}`,            // a term picks one method
+		`{"price":"420000"}`,             // wrong type
+	} {
+		h.bad(pkB, t0+10, proposeTerms(terms), ErrVoid)
+	}
+	p := h.ok(pkB, proposeTerms(`{"price":420000,"cur":"cny","method":"meet","spot":"metro exit 9"}`), Proposing)
+	h.bad(pkA, t0+10, proposeCounter(p.Envelope.ID, `"set":{"defects":"none"}`), ErrVoid)
+	h.ok(pkA, proposeCounter(p.Envelope.ID, `"set":{"price":440000}`), Proposing)
+
+	// A meal budget term is a single cap, not the offer's range.
+	m, _ := Parse(env(1, pkA, t0, intentBody(nil)))
+	s, _ := NewSession(m, pkB, t0)
+	hm := &harness{t: t, s: s, n: 1}
+	hm.ok(pkB, respond2(`"cuisine":["hotpot"]`), Responded)
+	hm.bad(pkA, t0+10, proposeTerms(`{"budget":[0,15000]}`), ErrVoid)
+	hm.ok(pkA, proposeTerms(`{"budget":15000,"party":3}`), Proposing)
+}
+
+// Disclosed fields: known, not sensitive, not reveal-only, valid values; the
+// whole message is void otherwise and nothing of it reaches the view.
+func TestDisclosedFieldsCheckedAgainstDictionary(t *testing.T) {
+	h := tradeHarness(t)
+	h.bad(pkB, t0+10, respond2(`"k":"v"`), ErrVoid)
+	h.bad(pkB, t0+10, respond2(`"inspect":true,"contact":"wx"`), ErrVoid)
+	h.ok(pkB, respond2(`"inspect":true`), Responded)
+	h.bad(pkA, t0+10, disclose(1, `"cond":"broken"`), ErrVoid)
+	h.bad(pkA, t0+10, disclose(1, `"cond":"good","ship_addr":"x"`), ErrVoid)
+	if _, ok := h.s.View(0)["cond"]; ok {
+		t.Fatal("a void disclose reached the view")
+	}
+	h.ok(pkA, disclose(1, `"cond":"good","defects":"scratch"`), Disclosing)
+	if v := h.s.View(0); v["cond"] != "good" || v["defects"] != "scratch" {
+		t.Fatalf("A view: %v", v)
+	}
+	// date: a sensitive key never goes on the wire.
+	m, _ := Parse(env(1, pkA, t0, intentBody(map[string]string{"category": `"date"`, "offer": `{"seek":"friend"}`})))
+	s, _ := NewSession(m, pkB, t0)
+	hd := &harness{t: t, s: s, n: 1}
+	hd.bad(pkB, t0+10, respond2(`"religion":"x"`), ErrVoid)
+	hd.ok(pkB, respond2(`"gender":"f","age_band":"30_34"`), Responded)
+}
+
 func respond2(fields string) string {
 	return ref("respond", `,"fields":{`+fields+`},"via":"agent"`)
 }
@@ -110,6 +161,12 @@ func TestInTimeConfirmAppliesLate(t *testing.T) {
 	if err := h.s.Apply(rev, late); err != nil || h.s.Revealed(0)["contact"] != "wx" {
 		t.Fatalf("waiting reveal: %v %v", err, h.s.Revealed(0))
 	}
+	// Propose in Matched can never apply: void.
+	h2 := newHarness(t)
+	h2.ok(pkB, respond(), Responded)
+	h2.ok(pkB, acceptNoProp, Responded)
+	h2.ok(pkA, acceptNoProp, Matched)
+	h2.bad(pkA, t0+10, proposeTerms(`{"price":1}`), ErrVoid)
 }
 
 func newLongSession(t *testing.T) *Session { return newLongHarness(t).s }
