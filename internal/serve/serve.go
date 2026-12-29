@@ -121,6 +121,7 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 		defer v.mu.Unlock()
 		if pending {
 			v.pending = true
+			v.migrating.Store(true)
 			v.reason = "the first-start migration of the old data is pending; restart serve once the old hyphae daemon has stopped"
 			return
 		}
