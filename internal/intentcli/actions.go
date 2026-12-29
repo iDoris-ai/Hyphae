@@ -435,11 +435,8 @@ func (e *env) openAny(ev *nostr.Event) (social.Envelope, string, error) {
 	if err != nil {
 		return social.Envelope{}, "", err
 	}
-	p := ev.Tags.Find("p")
-	if p == nil {
-		return social.Envelope{}, "", errors.New("intent: message has no p tag")
-	}
-	peer, err := nostr.PubKeyFromHex(p[1])
+	// signedIntent's ClassIntentMsg means exactly one well-formed p tag.
+	peer, err := nostr.PubKeyFromHex(ev.Tags.Find("p")[1])
 	if err != nil {
 		return social.Envelope{}, "", err
 	}

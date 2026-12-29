@@ -117,8 +117,6 @@ func sendOK(sc *Scenario, role, k, stage string, fd FieldDesc) error {
 			return errors.New("match_only without reveal cannot leave the device")
 		}
 		lvl = fd.Reveal
-	default:
-		return errors.New("bad tier")
 	}
 	li, last := levelIndex(lvl), len(disclosure)-1
 	if li < 0 || si < li {

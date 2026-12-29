@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -82,9 +81,6 @@ func ParseRecord(b []byte) (*Record, error) {
 	}
 	if s, ok := Lookup(r.Category, r.PV); ok {
 		s.mandateDefaults(&r.Mandate)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("trailing data after JSON object")
 	}
 	if err := canonRecord(&r); err != nil {
 		return nil, err
