@@ -24,23 +24,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	_ "modernc.org/sqlite"
 )
 
-// keyStoreDirName mirrors internal/identity.KeyStoreDirName. Duplicated
-// (rather than imported) deliberately: internal/identity's CLI commands are
-// the primary caller of LogAction, and internal/identity importing this
-// package while this package imported internal/identity back would be a
-// cycle. This is 3 lines of path-joining logic, not worth restructuring the
-// package graph over.
-const keyStoreDirName = ".hyphae"
-
+// keyStoreDir resolves the data directory through internal/dataroot (not
+// internal/identity, which imports this package).
 func keyStoreDir() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
-		home = "."
+		dir = filepath.Join(".", dataroot.DirName)
 	}
-	dir := filepath.Join(home, keyStoreDirName)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", fmt.Errorf("failed to create keystore directory: %w", err)
 	}

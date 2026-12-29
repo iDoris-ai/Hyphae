@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 )
 
 // ManagedEntry is one registered surface and the store roles it names.
@@ -61,7 +63,7 @@ func CanonicalStores(home string) (StorePaths, error) {
 	if !isCleanAbs(home) {
 		return StorePaths{}, closedErr("PATH_UNSAFE", fmt.Sprintf("unsafe path %q", home))
 	}
-	dir := filepath.Join(home, ".hyphae")
+	dir := filepath.Join(home, dataroot.DirName)
 	return StorePaths{
 		OutboxJSON:       filepath.Join(dir, "outbox.json"),
 		OutboxLock:       filepath.Join(dir, "outbox.json.lock"),

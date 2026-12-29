@@ -16,7 +16,7 @@ import (
 // semantics of a command, flag, error code or `hyphae contract` output key
 // bumps major; only ADDING a subcommand, flag or error code bumps minor. This is
 // a release policy for maintainers; no code enforces it.
-const ContractVersion = "1.3"
+const ContractVersion = "1.4"
 
 // provides is the capability table; keep sorted.
 var provides = []string{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}
@@ -36,6 +36,7 @@ type contractData struct {
 	ContractVersion string          `json:"contract_version"`
 	BinaryVersion   string          `json:"binary_version"`
 	Provides        []string        `json:"provides"`
+	GlobalFlags     []string        `json:"global_flags"`
 	Commands        []commandInfo   `json:"commands"`
 	ErrorCodes      []errorCodeInfo `json:"error_codes"`
 }
@@ -49,6 +50,7 @@ var Cmd = &cli.Command{
 		common.Emit(common.JSONMode(c), d, func() {
 			fmt.Printf("%s contract %s (binary %s)\n", d.Name, d.ContractVersion, d.BinaryVersion)
 			fmt.Printf("provides: %s\n", strings.Join(d.Provides, ", "))
+			fmt.Printf("global flags: %s\n", strings.Join(d.GlobalFlags, " "))
 			for _, ci := range d.Commands {
 				fmt.Printf("  %s %s\n", ci.Path, strings.Join(ci.Flags, " "))
 			}
@@ -68,12 +70,12 @@ func buildContract(root *cli.Command) contractData {
 	sort.Slice(codes, func(i, j int) bool { return codes[i].Code < codes[j].Code })
 	return contractData{
 		Name: "hyphae-cli", ContractVersion: ContractVersion, BinaryVersion: root.Version,
-		Provides: provides, Commands: walk(root), ErrorCodes: codes,
+		Provides: provides, GlobalFlags: globalFlagNames(root), Commands: walk(root), ErrorCodes: codes,
 	}
 }
 
 // walk lists every visible command path with its visible flags. The root is
-// listed itself; root-level (global) flags are not repeated.
+// not listed; root-level (global) flags go in global_flags, not here.
 func walk(root *cli.Command) []commandInfo {
 	out := []commandInfo{}
 	var rec func(cmd *cli.Command, path string)
@@ -111,4 +113,16 @@ func flagNames(cmd *cli.Command) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// globalFlagNames lists the root's visible flags that subcommands inherit.
+// Local root flags such as --version are not global.
+func globalFlagNames(root *cli.Command) []string {
+	inherited := &cli.Command{}
+	for _, f := range root.Flags {
+		if lf, ok := f.(cli.LocalFlag); !ok || !lf.IsLocal() {
+			inherited.Flags = append(inherited.Flags, f)
+		}
+	}
+	return flagNames(inherited)
 }

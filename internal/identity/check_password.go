@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	"github.com/urfave/cli/v3"
 )
 
@@ -59,11 +60,11 @@ func checkPasswordCommand() *cli.Command {
 // verifyKeystorePassword reads only the persisted verifier fields. It does not
 // call any unlock or save path, including the legacy-token migration path.
 func verifyKeystorePassword(password string) error {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	dir, err := dataroot.Dir()
+	if err != nil {
 		return common.NewExitError(common.ErrCodeOther, errors.New("home directory is unavailable"))
 	}
-	storePath := filepath.Join(home, KeyStoreDirName, KeyStoreFile)
+	storePath := filepath.Join(dir, KeyStoreFile)
 	data, err := readRegularKeystoreFile(storePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
