@@ -113,7 +113,8 @@ func findCmd() *cli.Command {
 }
 
 // liveCard returns the card's intent body, or nil when the card is malformed,
-// dated in the future, of another category or an unsupported scenario, or
+// dated in the future, of another category or an unsupported scenario, fails
+// its dictionary (Scenario.CheckCard: offer and need keys and values, geo cap), or
 // expired by its body or its NIP-40 expiration tag (which must match the body),
 // or a withdrawal tombstone.
 func liveCard(ev *nostr.Event, category string, now int64) *intent2.Intent {
@@ -131,7 +132,7 @@ func liveCard(ev *nostr.Event, category string, now int64) *intent2.Intent {
 	if !ok || b.ExpiresAt < now || b.ExpiresAt <= opened.CreatedAt+tombstoneTTL || b.Category != category {
 		return nil
 	}
-	if _, ok := intent2.Lookup(b.Category, b.PV); !ok {
+	if sc, ok := intent2.Lookup(b.Category, b.PV); !ok || sc.CheckCard(b) != nil {
 		return nil
 	}
 	var exp []string

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unicode/utf8"
 )
 
 // Card projects the record's offer and need for the public intent card. The
@@ -27,9 +28,10 @@ func (r *Record) Card() (map[string]any, [][3]any) {
 }
 
 // CheckOutgoing checks respond / disclose fields at stage "r0".."r4", and the
-// reveal message at stage "confirmed", which carries only reveal=confirmed
-// fields. Every value must be the recorded one. Propose terms are checked by
-// CheckTerms instead.
+// reveal message at stage "confirmed", which carries only reveal-only fields
+// at reveal=confirmed. Every value must be the recorded one. It also checks
+// record values used as propose terms, so it does not refuse terms-only keys:
+// the respond / disclose pick does (intentcli fieldsFromRecord).
 func (r *Record) CheckOutgoing(stage string, fields map[string]any) error {
 	sc, _ := Lookup(r.Category, r.PV)
 	var errs []error
@@ -126,8 +128,39 @@ func sendOK(sc *Scenario, role, k, stage string, fd FieldDesc) error {
 	if must && (li == last || !srcOK(fd.Src, true)) || sp.RevealOnly && li != last {
 		return errors.New("must-disclose fields need said/confirmed before accept; reveal-only fields wait for confirmed")
 	}
-	if (si == last) != (li == last) {
-		return errors.New("only reveal=confirmed fields go in the reveal message, and only there")
+	if (si == last) != (li == last) || si == last && !sp.RevealOnly {
+		return errors.New("only reveal-only fields at reveal=confirmed go in the reveal message, and only there")
+	}
+	return nil
+}
+
+// GeoMax is the longest public geo a card may carry: 5 geohash characters
+// (about 5 km), 4 for date (city level); Record.Validate applies the same caps
+// on publish, CheckCard on receipt (01 §2.2).
+func GeoMax(category string) int {
+	if category == "date" {
+		return 4
+	}
+	return 5
+}
+
+// CheckCard checks a received card against its dictionary: the geo cap, every
+// offer key an offer field the dictionary lets be public (not terms-only,
+// sensitive or reveal-only) with a valid value, and every need on such a key
+// with an op and value that fit it (as Card and publicNeed allow on publish). A card that fails is not listed or answered.
+func (s *Scenario) CheckCard(b *Intent) error {
+	if b.Geo != nil && utf8.RuneCountInString(*b.Geo) > GeoMax(s.Category) {
+		return fmt.Errorf("geo is longer than %d characters", GeoMax(s.Category))
+	}
+	for k, v := range b.Offer {
+		if sp, ok := s.Fields[k]; !ok || !sp.Offer || sp.Widest != "public" || sp.Sensitive || sp.RevealOnly || s.CheckValue(k, v) != nil {
+			return fmt.Errorf("offer %q is not a valid offer field", k)
+		}
+	}
+	for _, n := range b.Need {
+		if sp, ok := s.Fields[n.Key]; !ok || sp.Widest != "public" || sp.Sensitive || sp.RevealOnly || !condOK(sp, n.Op, n.Val) {
+			return fmt.Errorf("need on %q does not fit the dictionary", n.Key)
+		}
 	}
 	return nil
 }

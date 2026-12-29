@@ -113,11 +113,14 @@ func confirmInput(rec *intent2.Record, f SessionFile, sess *intent2.Session, int
 }
 
 // confirmedRevealFields are the record's reveal=confirmed fields that may go
-// out after both sides confirmed (inferred never leaves the device).
+// out after both sides confirmed: reveal-only keys of the dictionary that pass
+// CheckOutgoing, the same set the final confirmation lists (inferred never
+// leaves the device; a stored record may still hold another key at confirmed).
 func confirmedRevealFields(rec *intent2.Record) map[string]any {
 	out := map[string]any{}
 	for k, fd := range rec.Offer {
-		if fd.Tier == "match_only" && fd.Reveal == "confirmed" && fd.Src != "inferred" {
+		if fd.Tier == "match_only" && fd.Reveal == "confirmed" && fd.Src != "inferred" &&
+			rec.CheckOutgoing("confirmed", map[string]any{k: fd.Val}) == nil {
 			out[k] = fd.Val
 		}
 	}
