@@ -53,6 +53,28 @@ It writes the re-packed `hyphae-darwin-arm64.tar.gz`, linux assets unchanged, `h
 A hidden `--no-verify-signature` exists for tests only; its output is marked `signature_verified: false`
 and `notarized: false` and must never be published.
 
+### 4a. Serve flavour (Agent24's generic resident-service loader)
+
+Add `--serve` to the finalize command. The release tag must then be a plain `vX.Y.Z`: Agent24's lock
+parser (`agent24-components/src/lock.rs`) refuses pre-release versions such as `v0.34.0-serve.1`, so
+mark a trial release with `gh release create --prerelease` instead of a tag suffix. On top of the
+normal output it:
+
+- packs the signed CLI as `hyphae-serve-darwin-arm64.tar.gz`: one plain USTAR entry `hyphae`
+  (mode 0755, mtime/uid/gid 0, no directories, gzip mtime 0), so the same signed binary gives the
+  same bytes on the same Python/zlib; size-checked against Agent24's 512 MiB packed / 1 GiB unpacked limits;
+- writes `hyphae.lock.json` as the resident lock instead of the CLI lock: darwin-arm64 only, with the
+  archive's `url`, `bytes` and `sha256`, `run` (`hyphae serve --port {port} --data-dir {data_dir}
+  --launch-secret-stdin`, secret on stdin, ready at `/health`), `contract` `hyphae` 2.0,
+  `start: background`, `stop_grace_ms: 8000`, no `run.env`. It has no linux asset and no
+  `reproducible` section (the unsigned darwin hash stays in `artifact-manifest.json`);
+- checks the archive against the lock and the signed binary, then checks the lock with
+  `scripts/check_component_lock.py`, a mirror of lock.rs's validation (Agent24 still runs its own
+  parser). Run it by hand on any lock: `python3 scripts/check_component_lock.py hyphae.lock.json`.
+
+Agent24 ships the archive inside its installer as `<sha256>-hyphae-serve-darwin-arm64.tar.gz`, so the
+uploaded asset must be byte-identical to the finalize output (step 6 checks this).
+
 ## 5. Upload and publish
 
 **Only publish after `finalize_signed_release.py` has succeeded and the draft holds exactly its output.** Until then the draft still contains the raw UNSIGNED macOS binaries from step 2; `gh release edit --draft=false` on that draft would publish unsigned assets. After uploading, download the draft's assets and compare them byte for byte with the finalize output before un-drafting.
@@ -77,8 +99,16 @@ done
 
 No output from the loop other than what `codesign --verify` prints on success (nothing) means all checks passed. (Skip `hyphae-relay-darwin-arm64` if only the CLI was signed.)
 
-The linux asset sha256 in `hyphae.lock.json` must equal `reproducible.unsigned_sha256.linux-x64`
-(linux is never signed).
+For a CLI-lock release, the linux asset sha256 in `hyphae.lock.json` must equal
+`reproducible.unsigned_sha256.linux-x64` (linux is never signed). For a `--serve` release, instead
+check the packed binary and the lock:
+
+```sh
+mkdir -p /tmp/hyphae-serve-check
+tar -xzf /tmp/hyphae-check/hyphae-serve-darwin-arm64.tar.gz -C /tmp/hyphae-serve-check
+# then the same codesign/spctl checks as above on /tmp/hyphae-serve-check/hyphae
+python3 scripts/check_component_lock.py /tmp/hyphae-check/hyphae.lock.json
+```
 
 ## Trust model and known limits of `finalize_signed_release.py`
 
@@ -88,7 +118,7 @@ The linux asset sha256 in `hyphae.lock.json` must equal `reproducible.unsigned_s
 
 ## 7. Telling downstream consumers (Agent24)
 
-Copy every hash you send from `SHA256SUMS` **downloaded from the published release** (step 6), never from a build or staging directory: the unsigned bundle and the final bundle have different `hyphae-darwin-arm64.tar.gz` hashes and mixing them up has happened once (v0.30.0). The lock to consume is the published `hyphae.lock.json`, byte for byte; send its sha256 rather than retyping fields.
+Copy every hash you send from `SHA256SUMS` **downloaded from the published release** (step 6), never from a build or staging directory: the unsigned bundle and the final bundle have different `hyphae-darwin-arm64.tar.gz` hashes and mixing them up has happened once (v0.30.0). The lock to consume is the published `hyphae.lock.json` (the resident lock for a `--serve` release), byte for byte; send its sha256 rather than retyping fields.
 
 ## Observed output of the first signed release (v0.30.0)
 
