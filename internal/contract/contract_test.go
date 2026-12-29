@@ -83,7 +83,7 @@ func TestContractShape(t *testing.T) {
 	if len(got) != len(keys) {
 		t.Fatalf("keys = %v", got)
 	}
-	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.4" || d["binary_version"] != "test-1" {
+	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.5" || d["binary_version"] != "test-1" {
 		t.Fatalf("scalars: %v", d)
 	}
 	if !reflect.DeepEqual(d["global_flags"], []any{"--json"}) {
@@ -188,7 +188,7 @@ func TestContractDeterministicAndEnvJSON(t *testing.T) {
 		t.Fatalf("env JSON mode differs: %s", c)
 	}
 	t.Setenv("HYPHAE_OUTPUT", "")
-	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.4") {
+	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.5") {
 		t.Fatalf("human mode: %s", h)
 	}
 }
@@ -226,7 +226,7 @@ func TestContractBinary(t *testing.T) {
 	for _, c := range env.Data.Commands {
 		seen[c.Path] = true
 	}
-	for _, p := range []string{"identity export", "identity import", "contract", "agent msg", "daemon"} {
+	for _, p := range []string{"identity export", "identity import", "contract", "agent msg", "daemon", "serve"} {
 		if !seen[p] {
 			t.Errorf("real tree lacks %q", p)
 		}
