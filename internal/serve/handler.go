@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,16 +31,18 @@ type handler struct {
 	secret  [sha256.Size]byte
 	hasAuth bool
 	health  healthBody
+	vault   *vault
 }
 
 // newHandler serves GET /health without auth; with a secret, every other
 // path needs "Authorization: Bearer <secret>". All requests must carry a
 // loopback Host header for this port (DNS-rebinding guard).
-func newHandler(port int, secret, version string) http.Handler {
+func newHandler(port int, secret, version string, v *vault) http.Handler {
 	p := strconv.Itoa(port)
 	h := &handler{
 		hosts:   [2]string{"127.0.0.1:" + p, "localhost:" + p},
 		hasAuth: secret != "",
+		vault:   v,
 		health: healthBody{
 			Service: "hyphae", ContractVersion: HTTPContractVersion, BinaryVersion: version,
 			Ready: true, Locked: true, Relays: []string{},
@@ -68,7 +73,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, common.ErrCodeUser, "method not allowed")
 			return
 		}
-		writeJSON(w, http.StatusOK, h.health)
+		body := h.health
+		st := h.vault.status.Load()
+		body.Locked, body.Identity = st.locked, st.identity
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
 	if h.hasAuth && !h.authorized(r) {
@@ -76,7 +84,55 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, common.ErrCodeAuth, "missing or invalid bearer token")
 		return
 	}
+	if r.URL.Path == "/v1/unlock" {
+		h.unlock(w, r)
+		return
+	}
 	writeError(w, http.StatusNotFound, common.ErrCodeUser, "not found")
+}
+
+// unlock handles POST /v1/unlock {"password":"..."}.
+func (h *handler) unlock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeError(w, http.StatusMethodNotAllowed, common.ErrCodeUser, "method not allowed")
+		return
+	}
+	// A JSON content type forces a CORS preflight, so a web page cannot
+	// post guesses when serve runs without a launch secret.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, common.ErrCodeUser, "Content-Type must be application/json")
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(&body)
+	if err == nil {
+		if err = dec.Decode(&struct{}{}); err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("trailing data")
+		}
+	}
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		writeError(w, http.StatusRequestEntityTooLarge, common.ErrCodeUser, "request body too large")
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, `body must be one JSON object {"password":"..."}`)
+		return
+	case body.Password == "" || len(body.Password) > maxPasswordLen:
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "password must be 1 to 1024 bytes")
+		return
+	}
+	if status, code, msg := h.vault.unlock(body.Password); status != http.StatusOK {
+		writeError(w, status, code, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, common.Result{OK: true, Data: map[string]string{"stored": "keychain"}})
 }
 
 // authorized compares SHA-256 digests in constant time, so neither the

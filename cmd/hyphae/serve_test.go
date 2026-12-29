@@ -32,7 +32,8 @@ func startServe(t *testing.T, data string, port int, stdin io.Reader, extra ...s
 	args := append([]string{"--json", "serve", "--port", fmt.Sprint(port), "--data-dir", data}, extra...)
 	cmd := exec.Command(hyphaeBinary, args...)
 	cmd.Dir = data
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + os.TempDir(), "LANG=C"}
+	// HYPHAE_KEYCHAIN_DISABLE keeps tests off the user's login keychain.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + os.TempDir(), "LANG=C", "HYPHAE_KEYCHAIN_DISABLE=1"}
 	cmd.Stdin = stdin
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

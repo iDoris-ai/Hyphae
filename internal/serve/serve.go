@@ -18,6 +18,8 @@ import (
 
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/daemon"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
+	"github.com/iDoris-ai/hyphae/internal/keychain"
 	"github.com/urfave/cli/v3"
 )
 
@@ -72,7 +74,8 @@ var Cmd = &cli.Command{
 
 // run holds the lock, listens, serves until ctx is done, then shuts down.
 // The listener opens only after the data directory and lock are ready, so
-// any 2xx from /health means the service is ready.
+// any 2xx from /health means the service is ready. The keystore is unlocked
+// in the background; readiness does not depend on it.
 func run(ctx context.Context, port int, secret, version string) error {
 	lock, err := daemon.AcquireHomeLock()
 	if err != nil {
@@ -93,8 +96,28 @@ func run(ctx context.Context, port int, secret, version string) error {
 		}
 		return common.NewExitError(common.ErrCodeNetwork, err)
 	}
+	dir, err := dataroot.Dir()
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("resolve data directory: %w", err)
+	}
+	v := newVault(keychain.Login(), keychain.Account(dir))
+	// Take mu before serving so a /v1/unlock waits for the automatic unlock.
+	// Before the deferred lock release, close the vault under mu so no
+	// request touches the keystore after a successor may hold the lock; the
+	// wait is bounded because a CLI writer can hold the keystore flock.
+	v.mu.Lock()
+	go func() { defer v.mu.Unlock(); v.autoUnlockLocked() }()
+	defer func() {
+		closed := make(chan struct{})
+		go func() { v.mu.Lock(); v.closed = true; v.mu.Unlock(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(shutdownTimeout):
+		}
+	}()
 	srv := &http.Server{
-		Handler:           newHandler(port, secret, version),
+		Handler:           newHandler(port, secret, version, v),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
