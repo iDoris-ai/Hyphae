@@ -209,6 +209,76 @@ func runToProposing(t *testing.T, w *world) (string, string) {
 	return intentID, session
 }
 
+func TestEndToEndTrade(t *testing.T) {
+	w := setupWorld(t, "accept")
+	_, session := runToProposing(t, w)
+
+	// Alice counters 4200 with the spot and accepts her own counter.
+	counter, err := runIntent(t, addRelay("propose", session, "--as", "alice",
+		"--set", "price=420000", "--set", "spot=徐家汇地铁站 9 号口", "--accept")...)
+	require.NoError(t, err)
+	require.NotNil(t, counter["accept"])
+
+	// Bob syncs (sees the counter + alice's accept), then accepts autonomously
+	// (auto=accept, 4200 <= 4300, no danger warnings).
+	syncB, err := runIntent(t, addRelay("sync", "--as", "bob")...)
+	require.NoError(t, err)
+	require.Equal(t, "proposing", syncB["sessions"].([]any)[0].(map[string]any)["state"])
+	_, err = runIntent(t, addRelay("accept", session, "--as", "bob")...)
+	require.NoError(t, err)
+
+	// Both sides Matched now.
+	syncA, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Equal(t, "matched", syncA["sessions"].([]any)[0].(map[string]any)["state"])
+	showB0, err := runIntent(t, addRelay("show", session, "--as", "bob")...)
+	require.NoError(t, err)
+	require.Equal(t, "matched", showB0["state"])
+
+	// show has the final confirmation while Matched.
+	showA, err := runIntent(t, addRelay("show", session, "--as", "alice")...)
+	require.NoError(t, err)
+	fc := showA["final_confirmation"].(map[string]any)
+	require.Equal(t, "confirm", fc["step"])
+	reveals := fc["reveals"].([]any)
+	require.Len(t, reveals, 1)
+	require.Equal(t, "contact", reveals[0].(map[string]any)["key"])
+
+	// Alice confirms (human gate: yes; no danger warnings, so no must_ack).
+	gateLines = []string{"yes"}
+	confA, err := runIntent(t, addRelay("confirm", session, "--as", "alice")...)
+	require.NoError(t, err)
+	require.NotNil(t, confA["message"])
+	require.NotContains(t, confA, "reveal") // bob has not confirmed yet
+
+	// Bob confirms; he has no reveal=confirmed fields, so no reveal from him.
+	gateLines = []string{"yes"}
+	confB, err := runIntent(t, addRelay("confirm", session, "--as", "bob")...)
+	require.NoError(t, err)
+	require.NotContains(t, confB, "reveal")
+
+	// Alice syncs: session Confirmed, and her reveal with the contact goes out.
+	syncA2, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Equal(t, "confirmed", syncA2["sessions"].([]any)[0].(map[string]any)["state"])
+	require.Len(t, syncA2["revealed"].([]any), 1)
+
+	// Bob syncs and now sees alice's contact.
+	_, err = runIntent(t, addRelay("sync", "--as", "bob")...)
+	require.NoError(t, err)
+	showB, err := runIntent(t, addRelay("show", session, "--as", "bob")...)
+	require.NoError(t, err)
+	require.Equal(t, "confirmed", showB["state"])
+	revealed := showB["revealed"].(map[string]any)
+	require.Equal(t, "微信 jason_sh", revealed["contact"])
+
+	// list shows one record and one session per identity.
+	listA, err := runIntent(t, addRelay("list", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Len(t, listA["records"].([]any), 1)
+	require.Len(t, listA["sessions"].([]any), 1)
+}
+
 func TestGateRefusesNonTTY(t *testing.T) {
 	w := setupWorld(t, "accept")
 	gateTTY = false

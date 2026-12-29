@@ -128,6 +128,42 @@ func TestWithdrawTakesAsAndSkipsFinishedSessions(t *testing.T) {
 	require.ErrorContains(t, err, "want a session id")
 }
 
+func TestRevealStaysInTheLogAndIsSentOnce(t *testing.T) {
+	w := setupWorld(t, "accept")
+	_, session := runToProposing(t, w)
+	_, err := runIntent(t, addRelay("propose", session, "--as", "alice", "--set", "price=420000", "--accept")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("accept", session, "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	_, err = runIntent(t, addRelay("confirm", session, "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	conf, err := runIntent(t, addRelay("confirm", session, "--as", "alice")...)
+	require.NoError(t, err)
+	require.NotNil(t, conf["reveal"], "bob confirmed first: alice reveals at once")
+
+	key := intent2.Key{Intent: session[:64], Responder: w.bobHex}
+	f, err := LoadSession(w.alice, key)
+	require.NoError(t, err)
+	types := []string{}
+	for _, ent := range f.Log {
+		var h struct{ Type string }
+		require.NoError(t, json.Unmarshal(ent.Plain, &h))
+		types = append(types, h.Type)
+	}
+	require.Contains(t, types, "reveal", "the reveal is not lost from the log")
+	again, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Empty(t, again["revealed"], "no second reveal")
+}
+
 func TestSyncRecoversAMessageSentButNotLogged(t *testing.T) {
 	w := setupWorld(t, "accept")
 	intentID := publishAlice(t, w)
