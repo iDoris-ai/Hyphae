@@ -31,6 +31,7 @@ type vault struct {
 	password string
 	reason   string // why the keystore is locked
 	closed   bool   // set at shutdown; no keystore access after it
+	pending  bool   // a first-start migration is pending: no keystore to unlock yet
 
 	status atomic.Pointer[lockStatus]
 }
@@ -104,6 +105,9 @@ func (v *vault) unlock(password string) (int, string, string) {
 	defer v.mu.Unlock()
 	if v.closed {
 		return http.StatusServiceUnavailable, common.ErrCodeOther, "serve is shutting down"
+	}
+	if v.pending {
+		return http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore is locked: " + v.reason
 	}
 	if v.ks != nil {
 		return http.StatusConflict, common.ErrCodeWriteConflict, "keystore is already unlocked"
