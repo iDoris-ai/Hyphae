@@ -1,10 +1,15 @@
 package serve
 
 import (
+	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"fiatjaf.com/nostr"
+
+	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/internal/messaging"
 	"github.com/iDoris-ai/hyphae/pkg/types"
 )
@@ -86,5 +91,46 @@ func TestOutboxClearEndpoint(t *testing.T) {
 	call(t, h, "DELETE", "/v1/outbox?failed=true", "", "", "")
 	if _, body := call(t, h, "DELETE", "/v1/outbox?failed=true", "", "", ""); body != `{"ok":true,"data":{"remaining":1,"removed":0}}` {
 		t.Fatalf("second clear: %s", body)
+	}
+}
+
+func TestOutboxRetryEndpoint(t *testing.T) {
+	runOutboxCases(t, []apiCase{
+		{name: "no such entry", method: "POST", path: "/v1/outbox/" + strings.Repeat("d", 64) + "/retry", status: 400, want: `no outbox entry with id`},
+		{name: "no bearer", method: "POST", path: "/v1/outbox/x/retry", auth: "-", status: 401, want: `"auth_error"`},
+		{name: "method", method: "GET", path: "/v1/outbox/x/retry", status: 405, want: `"user_error"`},
+	})
+
+	h, v, _ := messageHandler(t)
+	sk, err := identity.GetSecretKey(v.ks, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := messaging.BuildAgentMessageEvent(sk, bobPK, "queued", nostr.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := messaging.AddToOutbox(nil, event, bobNpub, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/outbox/" + event.ID.Hex() + "/retry"
+
+	req := httptest.NewRequest("POST", path, nil)
+	req.Host, req.Header["Authorization"], req.Header["Origin"] = "127.0.0.1:4321", []string{"Bearer s3cret"}, []string{"https://evil.example"}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "browser") {
+		t.Fatalf("browser request: %d %s", rec.Code, rec.Body)
+	}
+
+	// The entry has no relays of its own, so the configured one is used.
+	useRelay(t)
+	code, body := call(t, h, "POST", path, "", "", "")
+	want := fmt.Sprintf(`{"ok":true,"data":{"event_id":%q,"attempted":true,"sent":true,"queued":false,"marked_failed":false,"history_stored":true,"superseded":false,"queue_state_unknown":false}}`, event.ID.Hex())
+	if code != 200 || body != want {
+		t.Fatalf("retry = %d %s", code, body)
+	}
+	if code, body := call(t, h, "POST", path, "", "", ""); code != 400 || !strings.Contains(body, "no outbox entry") {
+		t.Fatalf("second retry = %d %s", code, body)
 	}
 }

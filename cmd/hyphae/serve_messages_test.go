@@ -196,7 +196,19 @@ func TestServeOutboxMatchesCLI(t *testing.T) {
 	same("GET", "/v1/outbox?failed_only=true", "storage", "outbox", "list", "--failed-only")
 	same("DELETE", "/v1/outbox?failed=true&min_failures=100", "storage", "outbox", "clear", "--failed", "--yes", "--min-failures", "100")
 
-	code, body := api("DELETE", "/v1/outbox?failed=true&min_failures=1", "")
+	// A retry to the dead relay stays queued, over HTTP as in the CLI.
+	var queued []struct{ ID string }
+	require.NoError(t, json.Unmarshal(envelopeData(t, cli("storage", "outbox", "list")), &queued))
+	require.Len(t, queued, 1)
+	same("POST", "/v1/outbox/"+queued[0].ID+"/retry", "storage", "outbox", "retry", "--id", queued[0].ID)
+	missing := strings.Repeat("0", 64)
+	code, body := api("POST", "/v1/outbox/"+missing+"/retry", "")
+	assert.Equal(t, 400, code, body)
+	got := run("storage", "outbox", "retry", "--id", missing)
+	assert.NotEqual(t, 0, got.code)
+	assert.JSONEq(t, strings.TrimSpace(got.stderr), body)
+
+	code, body = api("DELETE", "/v1/outbox?failed=true&min_failures=1", "")
 	require.Equal(t, 200, code, body)
 	assert.JSONEq(t, `{"removed":1,"remaining":0}`, string(envelopeData(t, body)))
 	same("GET", "/v1/outbox", "storage", "outbox", "list")

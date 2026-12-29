@@ -192,6 +192,7 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/inbox":                        {"GET": h.inbox},
 		"/v1/messages":                     {"POST": h.send},
 		"/v1/outbox":                       {"GET": h.outboxList, "DELETE": h.outboxClear},
+		"/v1/outbox/{event_id}/retry":      {"POST": h.outboxRetry},
 		"/v1/history/conversation":         {"GET": h.conversation},
 		"/v1/identities/import":            {"POST": h.identityImport},
 		"/v1/identities/import-legacy":     {"POST": h.identityImportLegacy},
