@@ -282,13 +282,7 @@ func TestTerminalStatesRejectEverything(t *testing.T) {
 			h.ok(pkB, respond(), Responded)
 			h.ok(pkA, withdraw, Withdrawn)
 		},
-		Expired: func(h *harness) {
-			h.ok(pkB, respond(), Responded)
-			if err := h.s.apply(h.msg(pkB, expires+1, acceptNoProp)); !errors.Is(err, ErrExpired) {
-				t.Fatalf("late accept: %v", err)
-			}
-		},
-	}
+	} // Expired is never folded: only StateAt reports it
 	for want, setup := range setups {
 		h := newHarness(t)
 		setup(h)
@@ -335,7 +329,7 @@ func TestExpiry(t *testing.T) {
 		t.Fatal("StateAt does not report expiry by clock")
 	}
 	h.bad(pkC, expires+100, acceptNoProp, ErrNotParty) // outsider's late event must not expire
-	if err := h.s.Apply(h.msg(pkA, expires+1, acceptNoProp), expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
+	if err := h.s.Apply(h.msg(pkA, expires+1, acceptNoProp), expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Responded {
 		t.Fatalf("late accept: %v, %d", err, h.s.State())
 	}
 }
@@ -388,16 +382,20 @@ func TestFutureDatedMessageIsDeferred(t *testing.T) {
 	}
 }
 
-func TestClockExpiryCannotBeUndoneByBackdating(t *testing.T) {
+// The local clock never moves the state: a message signed in time applies
+// however late it arrives, as on a replica that saw it early. A backdated
+// accept after expires_at only reaches a Matched that StateAt reports
+// Expired, so nobody can confirm it any more.
+func TestSignedTimeDecidesExpiry(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	h.ok(pkA, acceptNoProp, Responded)
-	late := h.msg(pkB, t0+30, acceptNoProp) // backdated: created well before expiry
-	if err := h.s.Apply(late, expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
-		t.Fatalf("backdated accept after expiry: %v, state %d", err, h.s.State())
+	late := h.msg(pkB, t0+30, acceptNoProp)
+	if err := h.s.Apply(late, expires+1); err != nil || h.s.State() != Matched || h.s.StateAt(expires+1) != Expired {
+		t.Fatalf("in-time accept delivered after expiry: %v, state %d", err, h.s.State())
 	}
-	if err := h.s.Apply(h.msg(pkB, t0+31, acceptNoProp), t0+40); !errors.Is(err, ErrTerminal) {
-		t.Fatalf("expiry was not persisted: %v", err)
+	if err := h.s.Apply(h.msg(pkA, expires+1, confirmNoProp), expires+1); !errors.Is(err, ErrExpired) {
+		t.Fatalf("confirm signed after expiry: %v", err)
 	}
 }
 
