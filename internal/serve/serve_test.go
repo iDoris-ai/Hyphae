@@ -28,7 +28,7 @@ func do(t *testing.T, h http.Handler, method, path, host, auth string) (*httptes
 }
 
 func TestHealthShape(t *testing.T) {
-	h := newHandler(4321, "", "v9")
+	h := newHandler(4321, "", "v9", newVault(newFakeKeychain(), "acct"))
 	rec, body := do(t, h, "GET", "/health", "127.0.0.1:4321", "")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
@@ -46,7 +46,7 @@ func TestHealthShape(t *testing.T) {
 }
 
 func TestAuth(t *testing.T) {
-	h := newHandler(4321, "s3cret", "dev")
+	h := newHandler(4321, "s3cret", "dev", newVault(newFakeKeychain(), "acct"))
 	for _, auth := range []string{"", "Bearer wrong", "Bearer s3cret2", "Bearer ", "s3cret", "Basic s3cret", "Bearer  s3cret"} {
 		rec, body := do(t, h, "GET", "/v1/anything", "127.0.0.1:4321", auth)
 		if rec.Code != 401 || body["ok"] != false || body["error"] != "auth_error" || body["message"] == "" {
@@ -70,14 +70,14 @@ func TestAuth(t *testing.T) {
 }
 
 func TestNoSecretNoAuth(t *testing.T) {
-	rec, body := do(t, newHandler(4321, "", "dev"), "GET", "/nope", "127.0.0.1:4321", "")
+	rec, body := do(t, newHandler(4321, "", "dev", newVault(newFakeKeychain(), "acct")), "GET", "/nope", "127.0.0.1:4321", "")
 	if rec.Code != 404 || body["error"] != "user_error" {
 		t.Fatalf("unknown path without secret: %d %v", rec.Code, body)
 	}
 }
 
 func TestHostGuard(t *testing.T) {
-	h := newHandler(4321, "s3cret", "dev")
+	h := newHandler(4321, "s3cret", "dev", newVault(newFakeKeychain(), "acct"))
 	for _, host := range []string{"evil.example:4321", "127.0.0.1:1234", "127.0.0.1", "localhost", "", "127.0.0.2:4321", "[::1]:4321"} {
 		rec, body := do(t, h, "GET", "/health", host, "")
 		if rec.Code != http.StatusMisdirectedRequest || body["ok"] != false {
@@ -92,7 +92,7 @@ func TestHostGuard(t *testing.T) {
 }
 
 func TestRequestTargetAndBodyLimits(t *testing.T) {
-	h := newHandler(4321, "", "dev")
+	h := newHandler(4321, "", "dev", newVault(newFakeKeychain(), "acct"))
 	req := httptest.NewRequest("GET", "http://127.0.0.1:4321/health", nil) // absolute-form
 	req.Host = "127.0.0.1:4321"
 	rec := httptest.NewRecorder()
