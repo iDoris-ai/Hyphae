@@ -117,8 +117,12 @@ func TestIdentityCreateEndpoint(t *testing.T) {
 		{name: "ok", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"bob"}`, status: 200, want: `"nickname":"bob","npub":"npub1`},
 		{name: "not default", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"bob"}`, status: 200, want: `"default":false,"encrypted":true}}`},
 		{name: "default", method: "POST", path: "/v1/identities", ctype: "application/json; charset=utf-8", body: `{"nickname":"bob","default":true}`, status: 200, want: `"default":true,"encrypted":true}}`},
-		// The CLI reports a duplicate create as other_error; serve keeps the code.
-		{name: "duplicate", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"alice"}`, status: 500, want: `"error":"other_error","message":"identity 'alice' already exists"`},
+		// The CLI reports a duplicate create as other_error; serve answers 409.
+		{name: "duplicate", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"alice"}`, status: 409, want: `"error":"nickname_exists","message":"identity 'alice' already exists"`},
+		{name: "case-variant key", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"bob","Nickname":"eve"}`, status: 400, want: `"user_error"`},
+		{name: "only case-variant key", method: "POST", path: "/v1/identities", ctype: js, body: `{"NICKNAME":"bob"}`, status: 400, want: `"user_error"`},
+		{name: "duplicate key", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":"bob","nickname":"eve"}`, status: 400, want: `"body must be one JSON object with only the documented fields"`},
+		{name: "escaped key", method: "POST", path: "/v1/identities", ctype: js, body: `{"nick\u006eame":"bob"}`, status: 200, want: `"nickname":"bob"`},
 		{name: "missing nickname", method: "POST", path: "/v1/identities", ctype: js, body: `{"default":true}`, status: 400, want: `"nickname is required"`},
 		{name: "empty nickname", method: "POST", path: "/v1/identities", ctype: js, body: `{"nickname":""}`, status: 400, want: `"user_error"`},
 		{name: "null body", method: "POST", path: "/v1/identities", ctype: js, body: `null`, status: 400, want: `"nickname is required"`},

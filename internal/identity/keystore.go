@@ -314,7 +314,7 @@ func storeIdentity(ks *types.KeyStore, nickname, password string, imported *nost
 			if imported != nil {
 				return common.NewExitError(common.ErrCodeNicknameExists, fmt.Errorf("identity '%s' already exists", nickname))
 			}
-			return fmt.Errorf("identity '%s' already exists", nickname)
+			return &IdentityExistsError{Nickname: nickname}
 		}
 		if imported != nil {
 			npub := common.EncodeNpub(imported.Public())
@@ -379,6 +379,15 @@ type IdentityNotFoundError struct{ Nickname string }
 
 func (e *IdentityNotFoundError) Error() string {
 	return fmt.Sprintf("identity '%s' not found", e.Nickname)
+}
+
+// IdentityExistsError reports a create whose nickname is already an identity.
+// The CLI keeps reporting it as other_error; serve matches it with errors.As
+// to answer 409 nickname_exists.
+type IdentityExistsError struct{ Nickname string }
+
+func (e *IdentityExistsError) Error() string {
+	return fmt.Sprintf("identity '%s' already exists", e.Nickname)
 }
 
 // GetIdentity retrieves an identity by nickname
