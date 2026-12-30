@@ -184,12 +184,20 @@ func TestMigrateSkips(t *testing.T) {
 		if got := entries(t, data); !slices.Equal(got, pendingOnly) {
 			t.Fatalf("%q", got)
 		}
-		// What serve may write while pending is cleared before the retry.
-		_ = os.WriteFile(filepath.Join(data, "relays.json"), []byte("{}"), 0o600)
+		// What was written while pending (here a keystore a CLI command
+		// created) is moved aside before the retry, never deleted.
+		_ = os.WriteFile(filepath.Join(data, "keystore.json"), []byte("cli"), 0o600)
 		f.Close()
 		migrateLegacy(data)
 		if _, err := os.Stat(filepath.Join(data, migrateMarker)); err != nil {
 			t.Fatal("not migrated after the old daemon stopped")
+		}
+		kept, _ := filepath.Glob(filepath.Join(data, migrateDiscarded, "*", "keystore.json"))
+		if len(kept) != 1 {
+			t.Fatalf("pending-time keystore not kept: %q", kept)
+		}
+		if b, _ := os.ReadFile(kept[0]); string(b) != "cli" {
+			t.Fatalf("kept keystore = %q", b)
 		}
 	})
 }
