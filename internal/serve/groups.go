@@ -36,13 +36,20 @@ func (h *handler) groupInvites(w http.ResponseWriter, r *http.Request) {
 	reply(w)(groupchat.Invites(diskKeys, r.URL.Query().Get("identity"), r.PathValue("id")))
 }
 
-// groupHistory pages with ?limit= (default 20, at least 1 like the CLI) and
-// at most one of ?before_id= and ?after_id=.
+// maxHistoryLimit caps a group history page, like the inbox page size.
+const maxHistoryLimit = 200
+
+// groupHistory pages with ?limit= (default 20, at least 1 like the CLI, at
+// most maxHistoryLimit) and at most one of ?before_id= and ?after_id=.
 func (h *handler) groupHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, err := strconv.Atoi(cmp.Or(q.Get("limit"), strconv.Itoa(groupchat.DefaultHistoryLimit)))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "limit must be an integer")
+		return
+	}
+	if limit > maxHistoryLimit {
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, fmt.Sprintf("limit must be at most %d", maxHistoryLimit))
 		return
 	}
 	reply(w)(groupchat.History(diskKeys, q.Get("identity"), r.PathValue("id"), limit, q.Get("before_id"), q.Get("after_id")))
