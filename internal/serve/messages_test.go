@@ -72,6 +72,10 @@ func TestInboxEndpoint(t *testing.T) {
 		{name: "limit 201", method: "GET", path: "/v1/inbox?limit=201", status: 400, want: `"user_error"`},
 		{name: "after negative", method: "GET", path: "/v1/inbox?after=-1", status: 400, want: `after must be`},
 		{name: "after text", method: "GET", path: "/v1/inbox?after=x", status: 400, want: `after must be`},
+		{name: "order invalid", method: "GET", path: "/v1/inbox?order=newest", status: 400, want: `order must be asc or desc`},
+		{name: "order case", method: "GET", path: "/v1/inbox?order=DESC", status: 400, want: `"user_error"`},
+		{name: "before 0", method: "GET", path: "/v1/inbox?before=0", status: 400, want: `before must be an integer from 1`},
+		{name: "before text", method: "GET", path: "/v1/inbox?order=desc&before=x", status: 400, want: `before must be`},
 		{name: "no bearer", method: "GET", path: "/v1/inbox", auth: "-", status: 401, want: `"auth_error"`},
 		{name: "method", method: "POST", path: "/v1/inbox", status: 405, want: `"user_error"`},
 	})
@@ -203,4 +207,49 @@ func mustKeystore(t *testing.T) *types.KeyStore {
 		t.Fatal(err)
 	}
 	return ks
+}
+
+// Paging by order and before over alice's inbox, seqs 1 (m1), 3 (m3), 4 (m4):
+// the default stays after/ascending; desc gives the newest first; before
+// bounds the window from above; next_after is the highest seq returned.
+func TestInboxPaging(t *testing.T) {
+	h, _, _ := messageHandler(t)
+	for _, c := range []struct {
+		query string
+		ids   string
+		next  int64
+	}{
+		{"", "m1 m3 m4", 4},
+		{"?order=asc", "m1 m3 m4", 4},
+		{"?limit=2", "m1 m3", 3},
+		{"?order=desc", "m4 m3 m1", 4},
+		{"?order=desc&limit=2", "m4 m3", 4},
+		{"?order=desc&limit=2&before=3", "m1", 1},
+		{"?order=desc&before=4", "m3 m1", 3},
+		{"?order=desc&before=1", "", 0},
+		{"?order=desc&after=1", "m4 m3", 4},
+		{"?order=desc&after=1&before=4", "m3", 3},
+		{"?order=desc&after=4", "", 4},
+		{"?before=4&limit=1", "m1", 1},
+		{"?after=1&before=4", "m3", 3},
+		{"?after=3&before=3", "", 3},
+	} {
+		var page struct {
+			Data struct {
+				Messages  []storage.SeqMessage
+				NextAfter int64 `json:"next_after"`
+			}
+		}
+		code, body := call(t, h, "GET", "/v1/inbox"+c.query, "", "", "")
+		if code != 200 || json.Unmarshal([]byte(body), &page) != nil {
+			t.Fatalf("%s = %d %s", c.query, code, body)
+		}
+		ids := make([]string, len(page.Data.Messages))
+		for i, m := range page.Data.Messages {
+			ids[i] = m.ID
+		}
+		if strings.Join(ids, " ") != c.ids || page.Data.NextAfter != c.next {
+			t.Errorf("%q: got %v next_after %d; want %q next_after %d", c.query, ids, page.Data.NextAfter, c.ids, c.next)
+		}
+	}
 }

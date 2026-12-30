@@ -20,7 +20,7 @@ from typing import Any
 
 
 GO_VERSION = "go1.26.4"
-REPOSITORY = "iDoris-ai/hyphae"
+REPOSITORY = "iDoris-ai/Hyphae"
 RECIPE = (
     "GOTOOLCHAIN=go1.26.4 CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go build "
     "-trimpath -buildvcs=false -ldflags='-buildid=' -o hyphae ./cmd/hyphae"

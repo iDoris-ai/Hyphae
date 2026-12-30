@@ -129,7 +129,7 @@ class BundleFixture:
         self.lock_path.write_bytes(self.lock_bytes)
         (self.bundle / "hyphae.lock.json").write_bytes(self.lock_bytes)
         checksums["hyphae.lock.json"] = sha(self.lock_bytes)
-        intended_base = "https://github.com/iDoris-ai/hyphae/releases/download/test-tag"
+        intended_base = "https://github.com/iDoris-ai/Hyphae/releases/download/test-tag"
         manifest = {
             "schema": 1,
             "release_tag": "test-tag",
@@ -140,7 +140,7 @@ class BundleFixture:
             "relay_recipe": RELAY_RECIPE,
             "platforms": self.records,
             "intended_urls": {
-                "release": "https://github.com/iDoris-ai/hyphae/releases/tag/test-tag",
+                "release": "https://github.com/iDoris-ai/Hyphae/releases/tag/test-tag",
                 "assets": {name: f"{intended_base}/{name}" for name in sorted(verifier.artifact_names())},
             },
         }

@@ -38,7 +38,7 @@ PRODUCTION_BINARIES: dict[str, str | None] = {
     "linux-arm64": None,
 }
 DARWIN_RELAY_SHA256 = "a012d86e549cbeb564d5a5932c54f9b3511c2434203846537096420c89f36aef"
-PRODUCTION_REPOSITORY = "iDoris-ai/hyphae"
+PRODUCTION_REPOSITORY = "iDoris-ai/Hyphae"
 PLATFORMS = {
     "darwin-arm64": {"os": "darwin", "arch": "arm64", "suffix": "darwin-arm64"},
     "linux-x64": {"os": "linux", "arch": "amd64", "suffix": "linux-amd64"},

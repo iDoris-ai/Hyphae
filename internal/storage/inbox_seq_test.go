@@ -72,3 +72,30 @@ func TestGetInboxAfter(t *testing.T) {
 		assert.Equal(t, again[i].Seq, reopened[i].Seq)
 	}
 }
+
+// GetInboxPage: desc returns the newest rows first; before bounds the window.
+func TestGetInboxPage(t *testing.T) {
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+	for i := 0; i < 4; i++ {
+		require.NoError(t, store.StoreMessage(seqMsg(fmt.Sprintf("m%d", i), "npub1me", int64(i))))
+	}
+	require.NoError(t, store.StoreMessage(seqMsg("other", "npub1other", 1)))
+	all, err := store.GetInboxPage("npub1me", 0, 0, false, 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"m0", "m1", "m2", "m3"}, seqIDs(all))
+
+	desc, err := store.GetInboxPage("npub1me", 0, 0, true, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"m3", "m2"}, seqIDs(desc))
+	older, err := store.GetInboxPage("npub1me", 0, desc[1].Seq, true, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"m1", "m0"}, seqIDs(older))
+	window, err := store.GetInboxPage("npub1me", all[0].Seq, all[3].Seq, false, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"m1", "m2"}, seqIDs(window))
+	none, err := store.GetInboxPage("npub1me", 0, all[0].Seq, true, 10)
+	require.NoError(t, err)
+	assert.NotNil(t, none)
+	assert.Empty(t, none)
+}

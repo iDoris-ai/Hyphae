@@ -150,7 +150,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual((self.out / "hyphae-relay-darwin-arm64").read_bytes(), b"unsigned-relay-darwin-arm64")
         self.assertEqual(
             manifest["intended_urls"]["assets"]["hyphae-darwin-arm64"],
-            f"https://github.com/iDoris-ai/hyphae/releases/download/{TAG}/hyphae-darwin-arm64",
+            f"https://github.com/iDoris-ai/Hyphae/releases/download/{TAG}/hyphae-darwin-arm64",
         )
         # linux pass-through, byte for byte
         for name in ("hyphae-linux-amd64", "hyphae-relay-linux-amd64", "hyphae-linux-amd64.tar.gz"):
