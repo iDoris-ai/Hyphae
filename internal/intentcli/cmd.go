@@ -18,10 +18,10 @@ var Cmd = NewCmd()
 // NewCmd builds a fresh tree: flags keep parsed values between in-process runs.
 func NewCmd() *cli.Command {
 	return &cli.Command{
-		Name:     "intent",
-		Usage:    "EXPERIMENTAL intent protocol v2 (trial): publish intents, negotiate sessions, confirm, reveal",
+		Name:  "intent",
+		Usage: "EXPERIMENTAL intent protocol v2 (trial): publish intents, negotiate sessions, confirm, reveal",
 		Commands: []*cli.Command{
-			// subcommands are registered as they land (find in the next PR)
+			findCmd(),
 		},
 	}
 }
