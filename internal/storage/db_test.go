@@ -313,3 +313,36 @@ func TestMigrateFromJSON(t *testing.T) {
 	assert.Equal(t, 1, stats["outgoing"])
 	assert.Equal(t, 1, stats["encrypted"])
 }
+
+// messages.db and its WAL files are owner-only, including files an older
+// version created 0644.
+func TestOpenDBFilesAreOwnerOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dbPath := filepath.Join(home, ".hyphae", "messages.db")
+	files := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
+	check := func(want os.FileMode) {
+		t.Helper()
+		for _, p := range files {
+			info, err := os.Stat(p)
+			require.NoError(t, err)
+			assert.Equal(t, want, info.Mode().Perm(), p)
+		}
+	}
+
+	db, err := OpenDB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec("INSERT INTO messages (id, sender_npub, recipient_npub, created_at, received_at) VALUES ('m', 's', 'r', 1, 1)")
+	require.NoError(t, err)
+	check(0o600)
+
+	// An older version left all three 0644 while this handle keeps the WAL open.
+	for _, p := range files {
+		require.NoError(t, os.Chmod(p, 0o644))
+	}
+	again, err := OpenDB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = again.Close() })
+	check(0o600)
+}
