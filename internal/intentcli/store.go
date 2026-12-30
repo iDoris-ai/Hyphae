@@ -435,7 +435,7 @@ func SaveRecordOnly(sk nostr.SecretKey, rec []byte, now int64) error {
 	}
 	return update(sk, func(st *identityState) error {
 		if old, ok := st.Records[r.IID]; ok {
-			if len(old.Event) > 0 || old.Reserved != 0 || !bytes.Equal(old.Record, rec) {
+			if len(old.Event) > 0 || old.Reserved != 0 || !sameRecordJSON(old.Record, rec) {
 				return errors.New("intent store: iid is already reserved, published or used by another record")
 			}
 			return errUnchanged
