@@ -275,13 +275,29 @@ type SeqMessage struct {
 // repeat only if the newest row were deleted or the table vacuumed, and hyphae
 // does neither.
 func (s *MessageStore) GetInboxAfter(userNpub string, after int64, limit int) ([]SeqMessage, error) {
-	rows, err := s.db.Query(`
+	return s.GetInboxPage(userNpub, after, 0, false, limit)
+}
+
+// GetInboxPage is GetInboxAfter over the sequence window after < seq < before
+// (before 0: no upper bound). desc returns the newest limit rows of the
+// window, newest first; otherwise the oldest, oldest first.
+func (s *MessageStore) GetInboxPage(userNpub string, after, before int64, desc bool, limit int) ([]SeqMessage, error) {
+	query := `
 		SELECT rowid, id, sender_npub, recipient_npub, content, plaintext,
 		       created_at, received_at, is_encrypted, is_incoming, relay
 		FROM messages
-		WHERE recipient_npub = ? AND rowid > ?
-		ORDER BY rowid
-		LIMIT ?`, userNpub, after, limit)
+		WHERE recipient_npub = ? AND rowid > ?`
+	args := []any{userNpub, after}
+	if before > 0 {
+		query += ` AND rowid < ?`
+		args = append(args, before)
+	}
+	if desc {
+		query += ` ORDER BY rowid DESC LIMIT ?`
+	} else {
+		query += ` ORDER BY rowid LIMIT ?`
+	}
+	rows, err := s.db.Query(query, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query inbox: %w", err)
 	}

@@ -37,8 +37,11 @@ type inboxPage struct {
 }
 
 // inbox is `history inbox` with a cursor: messages to the identity whose seq
-// is above ?after=, oldest first. next_after is the last seq returned, or
-// after itself when nothing is newer. It reads the disk, so works while locked.
+// is above ?after= (and below ?before= when given), oldest first; with
+// ?order=desc the newest of them, newest first. next_after is the highest seq
+// returned, or after itself when the page is empty; to page older with desc,
+// pass the lowest seq returned as before. It reads the disk, so works while
+// locked.
 func (h *handler) inbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, ok := queryInt(w, q, "limit", 20, 1, maxListLimit)
@@ -47,6 +50,15 @@ func (h *handler) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	after, ok := queryInt(w, q, "after", 0, 0, 1<<62)
 	if !ok {
+		return
+	}
+	before, ok := queryInt(w, q, "before", 0, 1, 1<<62) // 0: absent, no upper bound
+	if !ok {
+		return
+	}
+	order := q.Get("order")
+	if order != "" && order != "asc" && order != "desc" {
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "order must be asc or desc")
 		return
 	}
 	ks, err := identity.LoadKeyStore()
@@ -64,14 +76,14 @@ func (h *handler) inbox(w http.ResponseWriter, r *http.Request) {
 		reply(w)(nil, fmt.Errorf("failed to initialize storage: %w", err))
 		return
 	}
-	msgs, err := store.GetInboxAfter(me.Npub, after, int(limit))
+	msgs, err := store.GetInboxPage(me.Npub, after, before, order == "desc", int(limit))
 	if err != nil {
 		reply(w)(nil, err)
 		return
 	}
 	page := inboxPage{Messages: msgs, NextAfter: after}
-	if len(msgs) > 0 {
-		page.NextAfter = msgs[len(msgs)-1].Seq
+	for _, m := range msgs {
+		page.NextAfter = max(page.NextAfter, m.Seq)
 	}
 	reply(w)(page, nil)
 }
