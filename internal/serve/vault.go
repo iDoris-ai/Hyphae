@@ -124,14 +124,14 @@ func (v *vault) unlock(password string) (int, string, string) {
 		return http.StatusInternalServerError, common.ErrCodeOther, "keystore could not be read"
 	}
 	if !ks.StoreExists {
-		return http.StatusUnauthorized, common.ErrCodeAuth, "keystore is not available for password verification"
+		return http.StatusForbidden, common.ErrCodeAuth, "keystore is not available for password verification"
 	}
 	if !ks.Encrypted { // created without a password after the auto unlock failed
 		v.setUnlockedLocked(ks, "")
 		return http.StatusConflict, common.ErrCodeWriteConflict, "keystore has no password; it is now unlocked"
 	}
 	if identity.UnlockKeyStore(ks, password) != nil {
-		return http.StatusUnauthorized, common.ErrCodeAuth, "password verification failed"
+		return http.StatusForbidden, common.ErrCodeAuth, "password verification failed"
 	}
 	if err := v.kc.Set(v.account, password); err != nil {
 		v.reason = err.Error()

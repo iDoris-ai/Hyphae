@@ -152,8 +152,8 @@ func TestImportLegacyRefuses(t *testing.T) {
 		status     int
 		want       string
 	}{
-		{"wrong password", body(old, `,"password":"nope"`), 401, `"bad_backup_password"`},
-		{"missing password", body(old, ""), 401, `"bad_backup_password","message":"the old keystore is encrypted; send the password`},
+		{"wrong password", body(old, `,"password":"nope"`), 403, `"bad_backup_password"`},
+		{"missing password", body(old, ""), 403, `"bad_backup_password","message":"the old keystore is encrypted; send the password`},
 		{"relative", body("rel/.hyphae", ""), 400, `"from must be an absolute path`},
 		{"absent", body(filepath.Join(empty, "nope"), ""), 400, `"user_error"`},
 		{"symlink", body(link, `,"password":"oldpw"`), 400, `not a symlink`},

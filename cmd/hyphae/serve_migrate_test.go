@@ -38,7 +38,7 @@ func TestServeMigratesAgent24HomeOnFirstStart(t *testing.T) {
 	assert.Contains(t, health, `"locked":true`)
 	// The migrated keystore needs its old password once (here the keychain is disabled).
 	code, out := api("POST", "/v1/unlock", `{"password":"wrong"}`)
-	assert.Equal(t, 401, code, out)
+	assert.Equal(t, 403, code, out)
 
 	after, err := os.ReadFile(filepath.Join(old, "keystore.json"))
 	require.NoError(t, err)

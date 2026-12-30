@@ -81,7 +81,7 @@ func TestServeBackupEndpointsMatchCLI(t *testing.T) {
 		nick, pass string
 		ncryptsec  string
 	}{
-		{401, "dave", "wrong", carol.Data["ncryptsec"]},
+		{403, "dave", "wrong", carol.Data["ncryptsec"]}, // HTTP 403; same envelope as the CLI
 		{400, "dave", "bpw", "ncryptsec1qqqq"},
 		{409, "alice", "bpw", carol.Data["ncryptsec"]},
 		{409, "dave", "bpw", carol.Data["ncryptsec"]}, // npub_exists: bob holds it
