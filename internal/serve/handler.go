@@ -175,6 +175,8 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/unlock":             {"POST": h.unlock},
 		"/v1/identities":         {"GET": h.identityList, "POST": h.identityCreate},
 		"/v1/identities/default": {"POST": h.identityUse},
+		"/v1/contacts":           {"GET": h.contactList, "POST": h.contactAdd},
+		"/v1/contacts/{name}":    {"PATCH": h.contactRename, "DELETE": h.contactRemove},
 	}
 }
 
@@ -256,7 +258,7 @@ func (h *handler) identityUse(w http.ResponseWriter, r *http.Request) {
 	if !nicknameBody(w, r, &body, &body.Nickname) {
 		return
 	}
-	h.vault.withUnlocked(w, func(ks *types.KeyStore, _ string) {
+	h.vault.withDisk(w, func(ks *types.KeyStore) { // needs no secret key, like the CLI
 		reply(w)(identity.UseIdentityData(ks, body.Nickname))
 	})
 }

@@ -140,7 +140,7 @@ func (v *vault) setUnlockedLocked(ks *types.KeyStore, password string) {
 }
 
 // withUnlocked runs fn with the unlocked keystore under mu, or answers 423
-// keystore_locked. /v1 endpoints that write the keystore use it (serialized).
+// keystore_locked. /v1 writes that need the secret key use it (serialized).
 func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, password string)) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -148,23 +148,57 @@ func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, 
 		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "serve is shutting down")
 		return
 	}
-	v.lockIfStaleLocked()
+	v.syncLocked()
 	if v.ks == nil {
 		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore is locked: "+v.reason)
 		return
 	}
 	fn(v.ks, v.password)
-	if v.lockIfStaleLocked(); v.ks != nil { // fn may have changed the default identity
-		v.setUnlockedLocked(v.ks, v.password)
-	}
+	v.syncLocked()
 }
 
-// lockIfStaleLocked locks if the disk keystore's password changed; caller holds mu.
-func (v *vault) lockIfStaleLocked() {
-	if disk, err := identity.LoadKeyStore(); v.ks != nil && err == nil && !identity.KeyMatches(disk, v.ks) {
-		v.ks, v.password, v.reason = nil, "", "the keystore password changed on disk; POST /v1/unlock with the new one"
-		v.status.Store(&lockStatus{locked: true})
+// withDisk runs fn under mu on the keystore read from disk, like the CLI:
+// writes that need no secret key (default identity, contacts) work while
+// locked. The keystore flock orders them with CLI writers.
+func (v *vault) withDisk(w http.ResponseWriter, fn func(ks *types.KeyStore)) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "serve is shutting down")
+		return
 	}
+	ks, err := identity.LoadKeyStore()
+	switch {
+	case err != nil:
+		reply(w)(nil, fmt.Errorf("failed to load keystore: %w", err))
+		return
+	case !ks.StoreExists: // serve creates it encrypted; never write a plaintext one
+		v.syncLocked()
+		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore does not exist")
+		return
+	}
+	fn(ks)
+	v.syncLocked() // keeps /health's identity current
+}
+
+// syncLocked reloads the unlocked keystore from disk, keeping the key while it
+// still opens it and locking when another process changed the password or
+// removed the keystore. The caller holds mu.
+func (v *vault) syncLocked() {
+	disk, err := identity.LoadKeyStore()
+	if v.ks == nil || err != nil {
+		return
+	}
+	if !disk.StoreExists || !identity.KeyMatches(disk, v.ks) {
+		v.ks, v.password, v.reason = nil, "", "the keystore password changed on disk; POST /v1/unlock with the new one"
+		if !disk.StoreExists {
+			v.reason = "the keystore file was removed"
+		}
+		v.status.Store(&lockStatus{locked: true})
+		return
+	}
+	disk.MasterKey = v.ks.MasterKey
+	v.setUnlockedLocked(disk, v.password)
 }
 
 func newPassword() (string, error) {

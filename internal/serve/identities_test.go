@@ -159,7 +159,8 @@ func TestIdentityUseEndpoint(t *testing.T) {
 		{name: "missing nickname", method: "POST", path: "/v1/identities/default", ctype: js, body: `{}`, status: 400, want: `"nickname is required"`},
 		{name: "unknown field", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"alice","default":true}`, status: 400, want: `"user_error"`},
 		{name: "wrong content type", method: "POST", path: "/v1/identities/default", ctype: "application/x-www-form-urlencoded", body: `nickname=alice`, status: 415, want: `"user_error"`},
-		{name: "locked", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"alice"}`, locked: true, status: 423, want: `"keystore_locked"`},
+		// identity use needs no secret key, so it works while locked (like the CLI).
+		{name: "locked", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"alice"}`, locked: true, status: 200, want: `"default":true`},
 		{name: "no bearer", method: "POST", path: "/v1/identities/default", ctype: js, auth: "-", body: `{"nickname":"alice"}`, status: 401, want: `"auth_error"`},
 		{name: "method", method: "GET", path: "/v1/identities/default", status: 405, want: `"user_error"`},
 	})
@@ -289,12 +290,16 @@ func TestPasswordChangedOnDiskLocksVault(t *testing.T) {
 	if err := identity.ChangePassword(ks, "pw", "new pw"); err != nil {
 		t.Fatal(err)
 	}
-	code, body := call(t, h, "POST", "/v1/identities/default", "application/json", "", `{"nickname":"alice"}`)
-	if code != 423 || !strings.Contains(body, "password changed on disk") {
+	// A write that needs no key still works and notices the change.
+	if code, body := call(t, h, "POST", "/v1/identities/default", "application/json", "", `{"nickname":"alice"}`); code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}
 	if got := health(t, h); got != `"locked":true,"identity":null` {
 		t.Fatalf("/health: %s", got)
+	}
+	code, body := call(t, h, "POST", "/v1/identities", "application/json", "", `{"nickname":"bob"}`)
+	if code != 423 || !strings.Contains(body, "password changed on disk") {
+		t.Fatalf("%d %s", code, body)
 	}
 	if rec, body := post(t, h, `{"password":"new pw"}`); rec.Code != 200 {
 		t.Fatalf("unlock: %d %s", rec.Code, body)
