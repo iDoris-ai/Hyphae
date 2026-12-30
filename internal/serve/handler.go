@@ -332,7 +332,7 @@ func reply(w http.ResponseWriter) func(any, error) {
 		switch {
 		case res.Error == common.ErrCodeOther && (errors.As(err, &exists) || errors.As(err, &contactExists)):
 			res.Error = common.ErrCodeNicknameExists // an expected failure, not a 500
-		case res.Error == common.ErrCodeOther && errors.As(err, &notFound):
+		case (res.Error == common.ErrCodeOther || res.Error == common.ErrCodeUser) && errors.As(err, &notFound):
 			// GetIdentity puts the effective nickname in the error: empty
 			// only when none was given and there is no default identity.
 			if notFound.Nickname == "" {

@@ -166,7 +166,7 @@ func TestSendEndpoint(t *testing.T) {
 		{name: "unknown field", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi","from":"alice"}`, status: 400, want: `"user_error"`},
 		{name: "no recipient", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":" ","content":"hi"}`, status: 400, want: `recipient is required`},
 		{name: "no content", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob"}`, status: 400, want: `message content is required`},
-		{name: "unknown sender", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi","identity":"zed"}`, status: 400, want: `sender not found`},
+		{name: "unknown sender", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"bob","content":"hi","identity":"zed"}`, status: 404, want: `"error":"identity_not_found","message":"sender not found: identity 'zed' not found"`},
 		{name: "unknown recipient", method: "POST", path: "/v1/messages", ctype: ct, body: `{"to":"zed","content":"hi"}`, status: 400, want: `not a known nickname`},
 		{name: "no bearer", method: "POST", path: "/v1/messages", ctype: ct, auth: "-", body: `{}`, status: 401, want: `"auth_error"`},
 		{name: "method", method: "GET", path: "/v1/messages", status: 405, want: `"user_error"`},

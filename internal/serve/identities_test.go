@@ -159,7 +159,7 @@ func TestIdentityUseEndpoint(t *testing.T) {
 	const js = "application/json"
 	runCases(t, []apiCase{
 		{name: "ok", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"alice"}`, status: 200, want: `"default":true`},
-		{name: "unknown", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"zed"}`, status: 400, want: `"error":"user_error","message":"identity 'zed' not found"`},
+		{name: "unknown", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"zed"}`, status: 404, want: `{"ok":false,"error":"identity_not_found","message":"identity 'zed' not found"}`},
 		{name: "missing nickname", method: "POST", path: "/v1/identities/default", ctype: js, body: `{}`, status: 400, want: `"nickname is required"`},
 		{name: "unknown field", method: "POST", path: "/v1/identities/default", ctype: js, body: `{"nickname":"alice","default":true}`, status: 400, want: `"user_error"`},
 		{name: "wrong content type", method: "POST", path: "/v1/identities/default", ctype: "application/x-www-form-urlencoded", body: `nickname=alice`, status: 415, want: `"user_error"`},

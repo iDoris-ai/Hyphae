@@ -17,7 +17,7 @@ func TestGroupReadEndpoints(t *testing.T) {
 		{name: "list", method: "GET", path: "/v1/groups", status: 200, want: `{"ok":true,"data":{"groups":[]}}`},
 		{name: "list as alice", method: "GET", path: "/v1/groups?identity=alice", status: 200, want: `{"groups":[]}`},
 		{name: "list while locked", method: "GET", path: "/v1/groups", locked: true, status: 200, want: `{"groups":[]}`},
-		{name: "unknown identity", method: "GET", path: "/v1/groups?identity=zed", status: 400, want: `"error":"user_error"`},
+		{name: "unknown identity", method: "GET", path: "/v1/groups?identity=zed", status: 404, want: `{"ok":false,"error":"identity_not_found","message":"identity 'zed' not found"}`},
 		{name: "no bearer", method: "GET", path: "/v1/groups", auth: "-", status: 401, want: `"auth_error"`},
 		{name: "list method", method: "DELETE", path: "/v1/groups", status: 405, want: `"user_error"`},
 
@@ -78,7 +78,7 @@ func TestGroupWriteEndpointErrors(t *testing.T) {
 		{name: "create no name", method: "POST", path: "/v1/groups", ctype: js, body: `{"invitees":["` + bobNpub + `"]}`, status: 400, want: `at least one invitee`},
 		{name: "create locked", method: "POST", path: "/v1/groups", ctype: js, body: `{"name":"t","invitees":["` + bobNpub + `"]}`, locked: true, status: 423, want: `"keystore_locked"`},
 		{name: "create no bearer", method: "POST", path: "/v1/groups", ctype: js, auth: "-", body: `{}`, status: 401, want: `"auth_error"`},
-		{name: "create unknown identity", method: "POST", path: "/v1/groups", ctype: js, body: `{"name":"t","invitees":["` + bobNpub + `"],"identity":"zed"}`, status: 400, want: `"user_error"`},
+		{name: "create unknown identity", method: "POST", path: "/v1/groups", ctype: js, body: `{"name":"t","invitees":["` + bobNpub + `"],"identity":"zed"}`, status: 404, want: `"identity_not_found"`},
 
 		{name: "send no body", method: "POST", path: g + "/messages", ctype: js, body: `{}`, status: 400, want: `"message":"body is required"`},
 		{name: "send zero retries", method: "POST", path: g + "/messages", ctype: js, body: `{"body":"hi","max_retries":0}`, status: 400, want: `"message":"max_retries must be at least 1"`},
@@ -187,5 +187,31 @@ func TestGroupWriteEndpoints(t *testing.T) {
 	}
 	if code, out := call(t, h, "GET", g+"/status?logical_id="+noGroup, "", "", ""); code != 200 || !strings.Contains(out, `"queued":1`) {
 		t.Fatalf("status: %d %s", code, out)
+	}
+}
+
+// With no identity given and no default identity, group reads and writes
+// answer 409 no_identity, like the message endpoints.
+func TestGroupNoDefaultIdentity(t *testing.T) {
+	h, _ := unlockedHandler(t)
+	ks, err := identity.LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.DefaultIdentity = ""
+	if err := identity.SaveKeyStore(ks); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"ok":false,"error":"no_identity","message":"no default identity; create one first"}`
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/v1/groups", ""},
+		{"GET", "/v1/groups/" + noGroup + "/history", ""},
+		{"POST", "/v1/groups", `{"name":"t","invitees":["` + bobNpub + `"]}`},
+		{"POST", "/v1/groups/" + noGroup + "/messages", `{"body":"hi"}`},
+		{"POST", "/v1/messages", `{"to":"` + bobNpub + `","content":"hi"}`},
+	} {
+		if code, body := call(t, h, c.method, c.path, "application/json", "", c.body); code != 409 || body != want {
+			t.Errorf("%s %s = %d %s", c.method, c.path, code, body)
+		}
 	}
 }

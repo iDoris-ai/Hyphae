@@ -94,7 +94,6 @@ func TestServeGroupReadEndpointsMatchCLI(t *testing.T) {
 		path string
 		args []string
 	}{
-		{"/v1/groups?identity=zed", []string{"groupchat", "list", "--identity", "zed"}},
 		{"/v1/groups/" + other + "/members", []string{"groupchat", "members", "--group-id", other}},
 		{"/v1/groups/nothex/invites", []string{"groupchat", "invite", "list", "--group", "nothex"}},
 		{g + "/history?limit=0", []string{"groupchat", "history", "--group-id", gid, "--limit", "0"}},
@@ -109,6 +108,12 @@ func TestServeGroupReadEndpointsMatchCLI(t *testing.T) {
 		assert.NotEqual(t, 0, got.code)
 		assert.JSONEq(t, strings.TrimSpace(got.stderr), out, c.path)
 	}
+	// An unknown identity keeps the CLI's message; its user_error is 404
+	// identity_not_found over HTTP.
+	code, out = api("/v1/groups?identity=zed")
+	assert.Equal(t, 404, code, out)
+	got := run("groupchat", "list", "--identity", "zed")
+	assert.JSONEq(t, httpRemap(t, strings.TrimSpace(got.stderr), "user_error", "identity_not_found"), out)
 }
 
 // skeleton keeps a JSON value's keys and types and drops its values, so the
@@ -228,7 +233,7 @@ func TestServeGroupWriteEndpointsMatchCLI(t *testing.T) {
 		status     int
 		args       []string
 	}{
-		{"/v1/groups", `{"name":"t","invitees":["` + bob + `"],"identity":"zed"}`, 400, []string{"groupchat", "create", "--name", "t", "--invitee", bob, "--identity", "zed"}},
+		{"/v1/groups", `{"name":"t","invitees":["` + bob + `"],"identity":"zed"}`, 404, []string{"groupchat", "create", "--name", "t", "--invitee", bob, "--identity", "zed"}},
 		{"/v1/groups", `{"name":"t","invitees":["npub1nope"]}`, 500, []string{"groupchat", "create", "--name", "t", "--invitee", "npub1nope"}},
 		{"/v1/groups/" + other + "/messages", `{"body":"hi","logical_id":"` + other + `"}`, 400, []string{"groupchat", "send", "--group-id", other, "--body", "hi", "--logical-id", other}},
 		{"/v1/groups/" + g1 + "/retry", `{"logical_id":"` + other + `"}`, 400, []string{"groupchat", "retry", "--group-id", g1, "--logical-id", other}},
@@ -239,6 +244,10 @@ func TestServeGroupWriteEndpointsMatchCLI(t *testing.T) {
 		assert.Equal(t, c.status, code, out)
 		got := run(nil, c.args...)
 		assert.NotEqual(t, 0, got.code)
-		assert.JSONEq(t, strings.TrimSpace(got.stderr), out, c.path)
+		want := strings.TrimSpace(got.stderr)
+		if c.status == 404 { // unknown identity: same message, HTTP code identity_not_found
+			want = httpRemap(t, want, "user_error", "identity_not_found")
+		}
+		assert.JSONEq(t, want, out, c.path)
 	}
 }

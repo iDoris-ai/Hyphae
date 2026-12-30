@@ -82,8 +82,9 @@ func TestServeIdentityEndpointsMatchCLI(t *testing.T) {
 	require.Equal(t, 200, code, used)
 	assert.Equal(t, sortedData(t, cli("identity", "use", "--nickname", "bob")), sortedData(t, used))
 
+	// Same message as the CLI; its user_error is 404 identity_not_found over HTTP.
 	code, missing := api("POST", "/v1/identities/default", `{"nickname":"zed"}`)
-	assert.Equal(t, 400, code)
+	assert.Equal(t, 404, code)
 	cliMissing := runScrubbed(t, t.TempDir(), data, "--json", "--data-dir", data, "identity", "use", "--nickname", "zed")
-	assert.JSONEq(t, strings.TrimSpace(cliMissing.stderr), missing)
+	assert.JSONEq(t, httpRemap(t, strings.TrimSpace(cliMissing.stderr), "user_error", "identity_not_found"), missing)
 }
