@@ -32,7 +32,7 @@ func TestIdentityImportEndpoint(t *testing.T) {
 	}
 	runCases(t, []apiCase{
 		{name: "ok", method: "POST", path: p, ctype: js, body: body(""), status: 200, want: fmt.Sprintf(`{"ok":true,"data":{"nickname":"bob","npub":%q}}`, npub)},
-		{name: "wrong backup password", method: "POST", path: p, ctype: js, body: strings.Replace(body(""), `"backup-pw"`, `"nope"`, 1), status: 401, want: `"error":"bad_backup_password"`},
+		{name: "wrong backup password", method: "POST", path: p, ctype: js, body: strings.Replace(body(""), `"backup-pw"`, `"nope"`, 1), status: 403, want: `"error":"bad_backup_password"`},
 		{name: "not an ncryptsec", method: "POST", path: p, ctype: js, body: `{"nickname":"bob","ncryptsec":"ncryptsec1xyz","backup_password":"x"}`, status: 400, want: `"error":"invalid_key"`},
 		{name: "nickname exists", method: "POST", path: p, ctype: js, body: strings.Replace(body(""), `"bob"`, `"alice"`, 1), status: 409, want: `"error":"nickname_exists"`},
 		{name: "missing nickname", method: "POST", path: p, ctype: js, body: strings.Replace(body(""), `"bob"`, `""`, 1), status: 400, want: `"nickname is required"`},

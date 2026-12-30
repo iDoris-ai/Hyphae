@@ -301,10 +301,12 @@ func newMux(routes map[string]map[string]http.HandlerFunc) *http.ServeMux {
 }
 
 // statusFor maps a CLI error code to its HTTP status; unlisted codes are 500.
+// 401 is only the bearer check in ServeHTTP; a wrong keystore or backup
+// password is 403.
 var statusFor = map[string]int{
 	common.ErrCodeUser: 400, common.ErrCodeInvalidKey: 400, common.ErrCodeInvalidTag: 400,
 	common.ErrCodeNicknameExists: 409, common.ErrCodeNpubExists: 409, common.ErrCodeWriteConflict: 409,
-	common.ErrCodeAuth: 401, common.ErrCodeBadBackupPassword: 401, common.ErrCodeKeystoreLocked: 423,
+	common.ErrCodeAuth: 403, common.ErrCodeBadBackupPassword: 403, common.ErrCodeKeystoreLocked: 423,
 	common.ErrCodePeerBlocked: 403, common.ErrCodeStrangerMessageLimit: 429, common.ErrCodeStrangerDailyLimit: 429, common.ErrCodeNetwork: 502,
 }
 

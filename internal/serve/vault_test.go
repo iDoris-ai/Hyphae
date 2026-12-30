@@ -149,7 +149,7 @@ func TestFirstRunWithoutKeychainCreatesNothing(t *testing.T) {
 		t.Fatalf("keystore written without a keychain: %v", err)
 	}
 	h := newHandler(4321, "s3cret", "dev", v)
-	if rec, body := post(t, h, `{"password":"x"}`); rec.Code != 401 || !strings.Contains(body, `"auth_error"`) {
+	if rec, body := post(t, h, `{"password":"x"}`); rec.Code != 403 || !strings.Contains(body, `"auth_error"`) {
 		t.Fatalf("%d %s", rec.Code, body)
 	}
 }
@@ -168,7 +168,7 @@ func TestUnlockFlow(t *testing.T) {
 		t.Fatal(got)
 	}
 	rec, body := post(t, h, `{"password":"wrong"}`)
-	if rec.Code != 401 || body != `{"ok":false,"error":"auth_error","message":"password verification failed"}` {
+	if rec.Code != 403 || body != `{"ok":false,"error":"auth_error","message":"password verification failed"}` {
 		t.Fatalf("%d %s", rec.Code, body)
 	}
 	if len(kc.items) != 0 || v.ks != nil {
@@ -269,7 +269,7 @@ func TestUnlockRequestValidation(t *testing.T) {
 		}
 	}
 	// 4096 bytes, the CLI's limit, is checked against the keystore (and wrong).
-	if rec, _ := post(t, h, `{"password":"`+strings.Repeat("x", 4096)+`"}`); rec.Code != 401 {
+	if rec, _ := post(t, h, `{"password":"`+strings.Repeat("x", 4096)+`"}`); rec.Code != 403 {
 		t.Fatalf("4096 bytes: %d", rec.Code)
 	}
 	if rec, _ := do(t, h, "GET", "/v1/unlock", "127.0.0.1:4321", "Bearer s3cret"); rec.Code != 405 || rec.Header().Get("Allow") != "POST" {
@@ -425,5 +425,26 @@ func TestResponseWrittenOutsideVaultLock(t *testing.T) {
 	<-done
 	if !free || bw.Code != 200 || !strings.Contains(bw.Body.String(), `"nickname":"bob"`) {
 		t.Fatalf("lock free during write: %v; %d %s", free, bw.Code, bw.Body.String())
+	}
+}
+
+// Only a failed bearer check is 401, with WWW-Authenticate; a wrong keystore
+// password is 403 auth_error without it.
+func TestOnlyBearerIs401(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "correct horse")
+	v := newVault(newFakeKeychain(), "acct")
+	autoUnlock(v)
+	h := newHandler(4321, "s3cret", "dev", v)
+	rec, body := do(t, h, "GET", "/v1/contacts", "127.0.0.1:4321", "Bearer nope")
+	if rec.Code != 401 || body["error"] != "auth_error" || rec.Header().Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("bearer: %d %v %q", rec.Code, body, rec.Header().Get("WWW-Authenticate"))
+	}
+	rec, out := post(t, h, `{"password":"wrong"}`)
+	if rec.Code != 403 || !strings.Contains(out, `"auth_error"`) || rec.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("unlock: %d %s %v", rec.Code, out, rec.Header())
+	}
+	if statusFor["auth_error"] != 403 || statusFor["bad_backup_password"] != 403 {
+		t.Fatalf("statusFor: %v", statusFor)
 	}
 }

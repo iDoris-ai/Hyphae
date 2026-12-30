@@ -280,7 +280,7 @@ func TestMigratePermanentAndWALErrors(t *testing.T) {
 }
 
 // While a migration is pending, /v1/unlock answers 423 with the reason, not
-// 401 (there is no keystore to check a password against yet).
+// 403 (there is no keystore to check a password against yet).
 func TestUnlockWhileMigrationPending(t *testing.T) {
 	useDataDir(t)
 	v := newVault(newFakeKeychain(), "acct")
