@@ -113,6 +113,6 @@ func TestServeBackupEndpointsMatchCLI(t *testing.T) {
 
 	code, got = api("POST", "/v1/identities/zed/export", `{"backup_password":"bpw2"}`)
 	cli = cliStdin(t, data, "bpw2\n", "identity", "export", "--nickname", "zed", "--format", "ncryptsec")
-	assert.Equal(t, 500, code)
-	assert.JSONEq(t, strings.TrimSpace(cli.stderr), got)
+	assert.Equal(t, 404, code) // the CLI's other_error is identity_not_found over HTTP
+	assert.JSONEq(t, httpRemap(t, strings.TrimSpace(cli.stderr), "other_error", "identity_not_found"), got)
 }

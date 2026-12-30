@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,21 +69,41 @@ func TestServeContactEndpointsMatchCLI(t *testing.T) {
 	cli("contact", "add", "--nickname", "robert", "--npub", bob)
 	assert.Equal(t, sortedData(t, cli("contact", "remove", bob)), removed)
 
-	// Errors carry the CLI's error envelope.
+	// Errors carry the CLI's error envelope; a duplicate add keeps the
+	// message but is 409 nickname_exists over HTTP.
 	for _, c := range []struct {
 		method, path, body string
 		status             int
 		args               []string
+		cliCode, httpCode  string
 	}{
-		{"PATCH", "/v1/contacts/zed", `{"nickname":"z"}`, 400, []string{"contact", "rename", "zed", "z"}},
-		{"DELETE", "/v1/contacts/zed", "", 400, []string{"contact", "remove", "zed"}},
-		{"POST", "/v1/contacts", `{"nickname":"carol","npub":"` + bob + `"}`, 500, []string{"contact", "add", "--nickname", "carol", "--npub", bob}},
-		{"POST", "/v1/contacts", `{"nickname":"x","npub":"` + bob + `","role":"robot"}`, 400, []string{"contact", "add", "--nickname", "x", "--npub", bob, "--role", "robot"}},
+		{"PATCH", "/v1/contacts/zed", `{"nickname":"z"}`, 400, []string{"contact", "rename", "zed", "z"}, "", ""},
+		{"DELETE", "/v1/contacts/zed", "", 400, []string{"contact", "remove", "zed"}, "", ""},
+		{"POST", "/v1/contacts", `{"nickname":"carol","npub":"` + bob + `"}`, 409, []string{"contact", "add", "--nickname", "carol", "--npub", bob}, "other_error", "nickname_exists"},
+		{"POST", "/v1/contacts", `{"nickname":"x","npub":"` + bob + `","role":"robot"}`, 400, []string{"contact", "add", "--nickname", "x", "--npub", bob, "--role", "robot"}, "", ""},
 	} {
 		code, out := api(c.method, c.path, c.body)
 		assert.Equal(t, c.status, code, out)
 		got := run(c.args...)
 		assert.NotEqual(t, 0, got.code)
-		assert.JSONEq(t, strings.TrimSpace(got.stderr), out, "%s %s", c.method, c.path)
+		want := strings.TrimSpace(got.stderr)
+		if c.httpCode != "" {
+			want = httpRemap(t, want, c.cliCode, c.httpCode)
+		}
+		assert.JSONEq(t, want, out, "%s %s", c.method, c.path)
 	}
+}
+
+// httpRemap is the CLI --json error envelope cli with its error code changed
+// from `from` to `to`: serve answers some CLI errors with a more specific
+// code and keeps the message.
+func httpRemap(t *testing.T, cli, from, to string) string {
+	t.Helper()
+	var env map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cli), &env), cli)
+	require.Equal(t, from, env["error"], cli)
+	env["error"] = to
+	out, err := json.Marshal(env)
+	require.NoError(t, err)
+	return string(out)
 }

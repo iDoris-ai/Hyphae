@@ -390,6 +390,15 @@ func (e *IdentityExistsError) Error() string {
 	return fmt.Sprintf("identity '%s' already exists", e.Nickname)
 }
 
+// ContactExistsError reports a contact add whose nickname is already a
+// contact. The CLI keeps reporting it as other_error; serve matches it with
+// errors.As to answer 409 nickname_exists, like a rename onto a taken name.
+type ContactExistsError struct{ Nickname string }
+
+func (e *ContactExistsError) Error() string {
+	return fmt.Sprintf("contact '%s' already exists", e.Nickname)
+}
+
 // GetIdentity retrieves an identity by nickname
 func GetIdentity(ks *types.KeyStore, nickname string) (*types.Identity, error) {
 	if nickname == "" {
@@ -469,7 +478,7 @@ func AddContactWithRole(ks *types.KeyStore, nickname, npub string, role types.Ro
 
 	return runKeyStoreTransaction(ks, func(fresh *types.KeyStore) error {
 		if _, exists := fresh.Contacts[nickname]; exists {
-			return fmt.Errorf("contact '%s' already exists", nickname)
+			return &ContactExistsError{Nickname: nickname}
 		}
 		fresh.Contacts[nickname] = &types.Contact{Nickname: nickname, Npub: common.EncodeNpub(pk), AddedAt: int64(nostr.Now()), Role: role}
 		return nil

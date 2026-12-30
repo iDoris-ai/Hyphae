@@ -300,12 +300,20 @@ func newMux(routes map[string]map[string]http.HandlerFunc) *http.ServeMux {
 	return mux
 }
 
+// HTTP-only error codes: the CLI reports these as user_error or other_error;
+// serve gives the client a code it can branch on.
+const (
+	errCodeNoIdentity       = "no_identity"        // none given and no default identity
+	errCodeIdentityNotFound = "identity_not_found" // the named identity does not exist
+)
+
 // statusFor maps a CLI error code to its HTTP status; unlisted codes are 500.
 // 401 is only the bearer check in ServeHTTP; a wrong keystore or backup
 // password is 403.
 var statusFor = map[string]int{
 	common.ErrCodeUser: 400, common.ErrCodeInvalidKey: 400, common.ErrCodeInvalidTag: 400,
 	common.ErrCodeNicknameExists: 409, common.ErrCodeNpubExists: 409, common.ErrCodeWriteConflict: 409,
+	errCodeNoIdentity: 409, errCodeIdentityNotFound: 404,
 	common.ErrCodeAuth: 403, common.ErrCodeBadBackupPassword: 403, common.ErrCodeKeystoreLocked: 423,
 	common.ErrCodePeerBlocked: 403, common.ErrCodeStrangerMessageLimit: 429, common.ErrCodeStrangerDailyLimit: 429, common.ErrCodeNetwork: 502,
 }
@@ -319,8 +327,19 @@ func reply(w http.ResponseWriter) func(any, error) {
 		}
 		res := common.ErrorResult(err)
 		var exists *identity.IdentityExistsError
-		if res.Error == common.ErrCodeOther && errors.As(err, &exists) {
+		var contactExists *identity.ContactExistsError
+		var notFound *identity.IdentityNotFoundError
+		switch {
+		case res.Error == common.ErrCodeOther && (errors.As(err, &exists) || errors.As(err, &contactExists)):
 			res.Error = common.ErrCodeNicknameExists // an expected failure, not a 500
+		case res.Error == common.ErrCodeOther && errors.As(err, &notFound):
+			// GetIdentity puts the effective nickname in the error: empty
+			// only when none was given and there is no default identity.
+			if notFound.Nickname == "" {
+				res.Error, res.Message = errCodeNoIdentity, "no default identity; create one first"
+			} else {
+				res.Error = errCodeIdentityNotFound
+			}
 		}
 		writeJSON(w, cmp.Or(statusFor[res.Error], http.StatusInternalServerError), res)
 	}

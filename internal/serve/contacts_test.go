@@ -116,8 +116,9 @@ func TestContactAddEndpoint(t *testing.T) {
 		{name: "missing npub", method: "POST", path: "/v1/contacts", ctype: js, body: `{"nickname":"eve"}`, status: 400, want: `"message":"--nickname and --npub are required"`},
 		{name: "missing nickname", method: "POST", path: "/v1/contacts", ctype: js, body: `{"npub":"` + eveNpub + `"}`, status: 400, want: `"--nickname and --npub are required"`},
 		{name: "bad npub", method: "POST", path: "/v1/contacts", ctype: js, body: `{"nickname":"eve","npub":"npub1nope"}`, status: 400, want: `"message":"--npub must be a valid public key"`},
-		// The CLI reports a duplicate add as other_error; serve keeps the code.
-		{name: "duplicate", method: "POST", path: "/v1/contacts", ctype: js, body: `{"nickname":"bob","npub":"` + eveNpub + `"}`, status: 500, want: `"error":"other_error","message":"contact 'bob' already exists"`},
+		// The CLI reports a duplicate add as other_error; serve answers 409
+		// nickname_exists, like a rename onto a taken name.
+		{name: "duplicate", method: "POST", path: "/v1/contacts", ctype: js, body: `{"nickname":"bob","npub":"` + eveNpub + `"}`, status: 409, want: `{"ok":false,"error":"nickname_exists","message":"contact 'bob' already exists"}`},
 		{name: "unknown field", method: "POST", path: "/v1/contacts", ctype: js, body: add(`,"x":1`), status: 400, want: `"user_error"`},
 		{name: "wrong content type", method: "POST", path: "/v1/contacts", ctype: "text/plain", body: add(""), status: 415, want: `"user_error"`},
 		{name: "no bearer", method: "POST", path: "/v1/contacts", ctype: js, auth: "-", body: add(""), status: 401, want: `"auth_error"`},
