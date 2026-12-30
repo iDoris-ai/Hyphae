@@ -47,7 +47,7 @@ SIGNED_NAMES = ("hyphae-darwin-arm64", "hyphae-relay-darwin-arm64")
 METADATA = ("artifact-manifest.json", "hyphae.lock.json", "SHA256SUMS")
 # `--serve`: the resident-service lock for Agent24's generic loader (COMPONENT-SPEC-v1 甲.5).
 SERVE_ARCHIVE = "hyphae-serve-darwin-arm64.tar.gz"
-SERVE_CONTRACT_TESTED = "2.0"  # internal/serve HTTPContractVersion
+SERVE_CONTRACT_TESTED = "2.1"  # internal/serve HTTPContractVersion
 SERVE_RUN = {"form": "resident", "args": ["serve", "--port", "{port}", "--data-dir", "{data_dir}", "--launch-secret-stdin"],
              "secret": "stdin", "ready_http_path": "/health"}
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024  # agent24-components install.rs
@@ -257,7 +257,7 @@ def serve_lock(stage: Path, cli: Path, tag: str, head: str, notarized: bool) -> 
         "id": "hyphae",
         "version": tag,
         "source": {"repo": REPO_URL, "commit": head},
-        "contract": {"name": "hyphae", "major": 2, "min_minor": 0, "tested": SERVE_CONTRACT_TESTED},
+        "contract": {"name": "hyphae", "major": 2, "min_minor": 1, "tested": SERVE_CONTRACT_TESTED},
         "assets": {"darwin-arm64": {
             "name": SERVE_ARCHIVE, "url": f"{REPO_URL}/releases/download/{tag}/{SERVE_ARCHIVE}",
             "bytes": archive.stat().st_size, "sha256": sha256_file(archive), "files": ["hyphae"], "executables": ["hyphae"]}},

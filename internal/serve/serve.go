@@ -26,7 +26,9 @@ import (
 // HTTPContractVersion is the version of the HTTP contract `hyphae serve`
 // speaks, reported by GET /health. It is separate from the CLI contract
 // (internal/contract), which versions commands and flags.
-const HTTPContractVersion = "2.0"
+// 2.1: /v1/inbox order and before; 401 only for the bearer (password checks
+// are 403); 409 no_identity, 404 identity_not_found, 409 for a duplicate contact.
+const HTTPContractVersion = "2.1"
 
 const (
 	maxSecretLen    = 4096
