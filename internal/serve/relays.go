@@ -33,7 +33,10 @@ func (h *handler) endpoints() []endpoint {
 	return out
 }
 
-// contract is `hyphae contract --json` plus the HTTP endpoints.
+// contract answers GET /v1/contract with the CLI contract (name hyphae-cli,
+// contract_version 1.x, the same data as `hyphae contract --json`) plus the
+// HTTP endpoints. The resident HTTP contract itself is /health's service and
+// contract_version (HTTPContractVersion, 2.0).
 func (h *handler) contract(w http.ResponseWriter, r *http.Request) {
 	if h.root == nil {
 		writeError(w, http.StatusInternalServerError, common.ErrCodeOther, "contract is not available")

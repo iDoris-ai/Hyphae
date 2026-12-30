@@ -37,10 +37,10 @@ func TestEncodeRoundTrip(t *testing.T) {
 func TestDisableEnv(t *testing.T) {
 	t.Setenv(DisableEnv, "1")
 	s := Login()
-	if _, err := s.Get("a"); !errors.Is(err, ErrUnsupported) {
+	if _, err := s.Get("a"); !errors.Is(err, ErrDisabled) || err.Error() != "keychain disabled by HYPHAE_KEYCHAIN_DISABLE" {
 		t.Fatal(err)
 	}
-	if err := s.Set("a", "b"); !errors.Is(err, ErrUnsupported) {
+	if err := s.Set("a", "b"); !errors.Is(err, ErrDisabled) {
 		t.Fatal(err)
 	}
 }

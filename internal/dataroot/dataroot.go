@@ -7,6 +7,7 @@ package dataroot
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -46,4 +47,21 @@ func Dir() (string, error) {
 		return "", errors.New("home directory is empty")
 	}
 	return filepath.Join(home, DirName), nil
+}
+
+// RestrictDBFiles makes the SQLite database at path and its -wal and -shm
+// files owner-only (0600), also files an older version created 0644. SQLite
+// gives WAL files it creates later the database file's mode. Every opener of
+// messages.db (storage and audit) calls it after enabling WAL.
+func RestrictDBFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			var pe *fs.PathError
+			if errors.As(err, &pe) { // no path in the message
+				err = pe.Err
+			}
+			return err
+		}
+	}
+	return nil
 }

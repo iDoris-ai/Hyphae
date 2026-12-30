@@ -390,3 +390,25 @@ func TestLogActionWorksInPathsWithQueryCharacters(t *testing.T) {
 		})
 	}
 }
+
+// The audit log shares messages.db; whichever opener creates it, the files
+// are owner-only.
+func TestAuditDBFilesAreOwnerOnly(t *testing.T) {
+	setupTestAudit(t)
+	if err := LogAction("alice", ActionMessageSent, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := keyStoreDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"messages.db", "messages.db-wal", "messages.db-shm"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode %o", name, info.Mode().Perm())
+		}
+	}
+}

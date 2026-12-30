@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/pkg/types"
 	_ "modernc.org/sqlite"
@@ -50,6 +51,7 @@ func OpenDB() (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to enable WAL mode: %w", err)
 	}
+	_ = dataroot.RestrictDBFiles(dbPath) // best effort: never refuse to open the history over a chmod
 
 	// Run migrations
 	if err := migrate(db); err != nil {

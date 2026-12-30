@@ -1,6 +1,6 @@
 // Package keychain keeps the keystore password of a data directory in the
 // macOS login keychain. Other platforms have no implementation: Login returns
-// a Store whose methods fail with ErrUnsupported.
+// a Store whose methods fail with ErrUnsupported (ErrDisabled under DisableEnv).
 package keychain
 
 import (
@@ -15,13 +15,15 @@ import (
 // Service is the keychain service name of every Hyphae item.
 const Service = "ai.idoris.hyphae"
 
-// DisableEnv, set to "1", makes Login return an unsupported Store. Tests that
-// run the real binary use it so they never touch the user's keychain.
+// DisableEnv, set to "1", makes Login return a Store whose methods fail with
+// ErrDisabled. Tests that run the real binary use it so they never touch the
+// user's keychain.
 const DisableEnv = "HYPHAE_KEYCHAIN_DISABLE"
 
 var (
 	ErrNotFound    = errors.New("no keychain item for this data directory")
 	ErrUnsupported = errors.New("the macOS keychain is not available on this platform")
+	ErrDisabled    = errors.New("keychain disabled by " + DisableEnv)
 )
 
 // Store reads and writes one password per account. Set replaces any old item.
@@ -49,10 +51,15 @@ func Account(dataDir string) string {
 // Login returns the login-keychain Store for this platform.
 func Login() Store {
 	if os.Getenv(DisableEnv) == "1" {
-		return unsupported{}
+		return disabled{}
 	}
 	return platformStore()
 }
+
+type disabled struct{}
+
+func (disabled) Get(string) (string, error) { return "", ErrDisabled }
+func (disabled) Set(string, string) error   { return ErrDisabled }
 
 type unsupported struct{}
 

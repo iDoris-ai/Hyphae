@@ -135,6 +135,7 @@ func getDB() (*sql.DB, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("audit: failed to enable WAL mode: %w", err)
 	}
+	_ = dataroot.RestrictDBFiles(path) // best effort: never refuse to open the history over a chmod
 	if err := execRetryBusy(conn, schemaSQL); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("audit: failed to create schema: %w", err)
