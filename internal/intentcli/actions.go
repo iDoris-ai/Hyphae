@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/social"
+	"github.com/iDoris-ai/hyphae/internal/social/contact"
 	"github.com/iDoris-ai/hyphae/internal/social/intent2"
 	"github.com/iDoris-ai/hyphae/internal/wireevent"
 	"github.com/iDoris-ai/hyphae/pkg/crypto"
@@ -40,7 +42,12 @@ func respondCmd() *cli.Command {
 			if !social.ValidHex32(want) {
 				return userErr(fmt.Errorf("want an intent event id, got %q", want))
 			}
-			raw, err := os.ReadFile(c.String("file"))
+			secs := c.Int("timeout")
+			if secs < 1 || secs > 120 {
+				return userErr(fmt.Errorf("want --timeout 1..120, got %d", secs))
+			}
+			timeout := time.Duration(secs) * time.Second
+			raw, err := readRecordFile(c.String("file"))
 			if err != nil {
 				return userErr(err)
 			}
@@ -63,7 +70,7 @@ func respondCmd() *cli.Command {
 				return userErr(err)
 			}
 			filter := nostr.Filter{Kinds: []nostr.Kind{wireevent.Kind30078}, IDs: []nostr.ID{id}}
-			events, failed := fetchFn(ctx, e.relays, filter, time.Duration(c.Int("timeout"))*time.Second)
+			events, failed := fetchFn(ctx, e.relays, filter, timeout)
 			var card *nostr.Event
 			var intent *intent2.Intent
 			for i := range events {
@@ -94,6 +101,13 @@ func respondCmd() *cli.Command {
 						rec.Category, intent.Role, rec.Role))
 				}
 			}
+			// My own gate (01: who may enter a session) holds before any session
+			// exists or any field is sent.
+			if rec.Mandate.Gate.FriendsOnly {
+				if st, err := peerState(e.meHex, author); err != nil || st != contact.Friend {
+					return userErr(errors.Join(err, errors.New("gate.friends_only: the card's author is not a friend")))
+				}
+			}
 			fields, err := fieldsFromRecord(rec, c.StringSlice("fields"), "r0")
 			if err != nil {
 				return userErr(err)
@@ -108,7 +122,7 @@ func respondCmd() *cli.Command {
 			// log can still mean "published, then crashed": look on the relays.
 			if old, err := LoadSession(e.sk, key); err == nil {
 				if len(old.Log) == 0 {
-					if err := e.recoverRespond(ctx, key, author, time.Duration(c.Int("timeout"))*time.Second); err != nil {
+					if err := e.recoverRespond(ctx, key, author, timeout); err != nil {
 						return err
 					}
 				}
@@ -137,9 +151,12 @@ func respondCmd() *cli.Command {
 			if err := CreateSession(e.sk, f, rec.Mandate.Peers); err != nil && !errors.Is(err, os.ErrExist) {
 				return err
 			}
-			_, sess, err := loadSessionState(e.sk, key)
+			sf, sess, err := loadSessionState(e.sk, key)
 			if err != nil {
 				return err
+			}
+			if sf.IID != rec.IID { // an unsent session from another record
+				return userErr(fmt.Errorf("session %s was opened with record %s; respond with that record", sessionName(key), sf.IID))
 			}
 			body := map[string]any{"v": 2, "type": "respond", "intent": want, "fields": fields, "via": "agent"}
 			if len(ask) > 0 {
@@ -156,6 +173,22 @@ func respondCmd() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// maxRecordFile bounds a --file record read.
+const maxRecordFile = 1 << 20
+
+func readRecordFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxRecordFile+1))
+	if err == nil && len(raw) > maxRecordFile {
+		err = fmt.Errorf("%s is larger than %d bytes", path, maxRecordFile)
+	}
+	return raw, err
 }
 
 // recoverRespond looks on the relays for a respond of mine to this intent that
