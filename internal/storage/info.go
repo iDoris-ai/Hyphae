@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 )
 
 type storageInfo struct {
@@ -21,11 +23,11 @@ type storageInfo struct {
 }
 
 func inspectStorageInfo(ctx context.Context) (storageInfo, error) {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
-		return storageInfo{}, fmt.Errorf("failed to get user home: %w", err)
+		return storageInfo{}, fmt.Errorf("failed to resolve data directory: %w", err)
 	}
-	path := filepath.Join(home, ".hyphae", "messages.db")
+	path := filepath.Join(dir, "messages.db")
 	result := storageInfo{Path: path, Tables: []string{}}
 	fileInfo, err := os.Lstat(path)
 	if err != nil {

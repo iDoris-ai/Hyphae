@@ -7,14 +7,17 @@ import (
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/contract"
 	"github.com/iDoris-ai/hyphae/internal/daemon"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	"github.com/iDoris-ai/hyphae/internal/friend"
 	"github.com/iDoris-ai/hyphae/internal/group"
 	"github.com/iDoris-ai/hyphae/internal/groupchat"
 	"github.com/iDoris-ai/hyphae/internal/health"
 	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/intentcli"
 	"github.com/iDoris-ai/hyphae/internal/messaging"
 	"github.com/iDoris-ai/hyphae/internal/nostr"
 	"github.com/iDoris-ai/hyphae/internal/profile"
+	"github.com/iDoris-ai/hyphae/internal/serve"
 	"github.com/iDoris-ai/hyphae/internal/storage"
 	"github.com/iDoris-ai/hyphae/internal/tui"
 	"github.com/urfave/cli/v3"
@@ -41,6 +44,21 @@ func main() {
 				Name:  "json",
 				Usage: "Machine-readable output: stdout is a JSON envelope, stderr is a JSON error, exit code is semantic (also settable via HYPHAE_OUTPUT=json, or the legacy AGENT_SPEAKER_OUTPUT=json)",
 			},
+			&cli.StringFlag{
+				Name:  "data-dir",
+				Usage: "Absolute path of the data directory (keystore, messages.db, relays.json, ...); default ~/.hyphae",
+			},
+		},
+		// The root Before runs first in the command chain, after every flag
+		// (including a --data-dir placed after the subcommand) is parsed and
+		// before any subcommand hook, flag action or action touches storage.
+		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
+			if c.IsSet("data-dir") {
+				if err := dataroot.Set(c.String("data-dir")); err != nil {
+					return ctx, common.NewExitError(common.ErrCodeUser, err)
+				}
+			}
+			return ctx, nil
 		},
 		Commands: []*cli.Command{
 			// Nostr base commands
@@ -66,11 +84,13 @@ func main() {
 			// Agent Profile
 			profile.ProfileCmd,
 			friend.Cmd,
+			intentcli.Cmd,
 			health.Cmd,
 			// TUI
 			tui.TUICmd,
 			// Daemon
 			daemon.DaemonCmd,
+			serve.Cmd,
 			contract.Cmd,
 		},
 	}

@@ -447,3 +447,29 @@ func TestSaveKeyStore_ConcurrentWritesNeverCorrupt(t *testing.T) {
 			"leftover temp file: %s", e.Name())
 	}
 }
+
+func TestCreateEncryptedKeyStoreNeverOverwrites(t *testing.T) {
+	setupTempKeyStore(t)
+	ks, err := CreateEncryptedKeyStore("pw")
+	if err != nil || !ks.Encrypted || ks.MasterKey == nil || !ks.StoreExists {
+		t.Fatalf("create: %+v %v", ks, err)
+	}
+	if err := UnlockKeyStore(mustLoad(t), "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateEncryptedKeyStore("other"); err == nil {
+		t.Fatal("overwrote an existing keystore")
+	}
+	if err := UnlockKeyStore(mustLoad(t), "pw"); err != nil {
+		t.Fatal("existing keystore changed:", err)
+	}
+}
+
+func mustLoad(t *testing.T) *types.KeyStore {
+	t.Helper()
+	ks, err := LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
+}

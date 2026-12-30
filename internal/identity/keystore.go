@@ -16,12 +16,13 @@ import (
 
 	"fiatjaf.com/nostr"
 	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
 	"github.com/iDoris-ai/hyphae/pkg/types"
 	"golang.org/x/term"
 )
 
 const (
-	KeyStoreDirName       = ".hyphae"
+	KeyStoreDirName       = dataroot.DirName
 	KeyStoreFile          = "keystore.json"
 	maxPasswordStdinBytes = 4096
 )
@@ -88,13 +89,13 @@ func readPasswordStdin(reader io.Reader) (string, error) {
 	return string(data), nil
 }
 
-// GetKeyStorePath returns the path to keystore directory
+// GetKeyStorePath returns the data directory (see internal/dataroot).
 func GetKeyStorePath() string {
-	home, err := os.UserHomeDir()
+	dir, err := dataroot.Dir()
 	if err != nil {
-		home = "."
+		return filepath.Join(".", KeyStoreDirName)
 	}
-	return filepath.Join(home, KeyStoreDirName)
+	return dir
 }
 
 // EnsureKeyStore creates the keystore directory with proper permissions
@@ -237,6 +238,9 @@ func runKeyStoreTransaction(ks *types.KeyStore, mutate func(*types.KeyStore) err
 		fresh, err := loadKeyStoreFromDisk()
 		if err != nil {
 			return err
+		}
+		if ks.StoreExists && !fresh.StoreExists { // never recreate it as a fresh plaintext file
+			return common.NewExitError(common.ErrCodeWriteConflict, errors.New("keystore was removed since it was loaded"))
 		}
 		if fresh.Encrypted && ks.MasterKey != nil {
 			if ok, _ := verifyMasterKey(fresh.Verification, *ks.MasterKey); ok {
@@ -577,6 +581,39 @@ func ChangePassword(ks *types.KeyStore, oldPassword, newPassword string) error {
 // EncryptKeyStore enables password protection on an unencrypted keystore.
 func EncryptKeyStore(ks *types.KeyStore, password string) error {
 	return updateKeyStorePassword(ks, "", password, true)
+}
+
+// CreateEncryptedKeyStore writes a new, empty keystore encrypted with
+// password. Unlike EncryptKeyStore it never touches an existing file: if one
+// appeared since the caller looked, it fails instead of encrypting it.
+func CreateEncryptedKeyStore(password string) (*types.KeyStore, error) {
+	if password == "" {
+		return nil, errors.New("password cannot be empty")
+	}
+	ks := &types.KeyStore{}
+	err := runKeyStoreTransaction(ks, func(fresh *types.KeyStore) error {
+		if fresh.StoreExists {
+			return common.NewExitError(common.ErrCodeWriteConflict, errors.New("a keystore was created concurrently"))
+		}
+		saltB64, verificationB64, err := createVerification(password)
+		if err != nil {
+			return fmt.Errorf("failed to setup encryption: %w", err)
+		}
+		salt, err := base64.StdEncoding.DecodeString(saltB64)
+		if err != nil {
+			return fmt.Errorf("invalid salt: %w", err)
+		}
+		key, err := deriveMasterKey(password, salt)
+		if err != nil {
+			return err
+		}
+		fresh.Encrypted, fresh.Salt, fresh.Verification, fresh.MasterKey = true, saltB64, verificationB64, &key
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ks, nil
 }
 
 func updateKeyStorePassword(ks *types.KeyStore, oldPassword, newPassword string, allowEnable bool) error {

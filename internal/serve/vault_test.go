@@ -1,0 +1,364 @@
+package serve
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/iDoris-ai/hyphae/internal/dataroot"
+	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/keychain"
+	"github.com/iDoris-ai/hyphae/pkg/types"
+)
+
+type fakeKeychain struct {
+	mu     sync.Mutex
+	items  map[string]string
+	getErr error
+	setErr error
+}
+
+func newFakeKeychain() *fakeKeychain { return &fakeKeychain{items: map[string]string{}} }
+
+func (f *fakeKeychain) Get(account string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return "", f.getErr
+	}
+	pw, ok := f.items[account]
+	if !ok {
+		return "", keychain.ErrNotFound
+	}
+	return pw, nil
+}
+
+func (f *fakeKeychain) Set(account, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.items[account] = password
+	return nil
+}
+
+func useDataDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := dataroot.Set(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dataroot.Reset)
+	return dir
+}
+
+// seedKeystore writes an encrypted keystore holding identity alice.
+func seedKeystore(t *testing.T, password string) {
+	t.Helper()
+	ks, err := identity.LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.CreateIdentityWithPassword(ks, "alice", password); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func autoUnlock(v *vault) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.autoUnlockLocked()
+}
+
+func post(t *testing.T, h http.Handler, body string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/v1/unlock", strings.NewReader(body))
+	req.Host = "127.0.0.1:4321"
+	req.Header.Set("Authorization", "Bearer s3cret")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec, strings.TrimSpace(rec.Body.String())
+}
+
+func health(t *testing.T, h http.Handler) string {
+	t.Helper()
+	rec, _ := do(t, h, "GET", "/health", "127.0.0.1:4321", "")
+	body := rec.Body.String()
+	return body[strings.Index(body, `"locked"`):strings.Index(body, `,"relays"`)]
+}
+
+func TestFirstRunCreatesKeystoreAndKeychainItem(t *testing.T) {
+	dir := useDataDir(t)
+	kc := newFakeKeychain()
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks == nil || !v.ks.Encrypted || v.ks.MasterKey == nil {
+		t.Fatalf("not unlocked: %q", v.reason)
+	}
+	pw := kc.items["acct"]
+	if len(pw) != 43 || strings.ContainsAny(pw, "+/=") {
+		t.Fatalf("generated password %d bytes, want 43 base64url", len(pw))
+	}
+	if _, err := os.Stat(filepath.Join(dir, identity.KeyStoreFile)); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(4321, "", "dev", v)
+	if got := health(t, h); got != `"locked":false,"identity":null` {
+		t.Fatal(got)
+	}
+	// A restart unlocks from the keychain, and identity creation works with
+	// the stored password.
+	v2 := newVault(kc, "acct")
+	autoUnlock(v2)
+	if v2.ks == nil {
+		t.Fatalf("restart: %q", v2.reason)
+	}
+	if _, err := identity.CreateIdentityWithPassword(v2.ks, "bob", v2.password); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstRunReusesKeychainItem(t *testing.T) {
+	useDataDir(t)
+	kc := newFakeKeychain()
+	kc.items["acct"] = "left-by-a-crashed-run"
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks == nil || v.password != "left-by-a-crashed-run" {
+		t.Fatalf("reason %q", v.reason)
+	}
+}
+
+func TestFirstRunWithoutKeychainCreatesNothing(t *testing.T) {
+	dir := useDataDir(t)
+	kc := newFakeKeychain()
+	kc.getErr = keychain.ErrUnsupported
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks != nil || !strings.Contains(v.reason, "not available") {
+		t.Fatalf("reason %q", v.reason)
+	}
+	if _, err := os.Stat(filepath.Join(dir, identity.KeyStoreFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("keystore written without a keychain: %v", err)
+	}
+	h := newHandler(4321, "s3cret", "dev", v)
+	if rec, body := post(t, h, `{"password":"x"}`); rec.Code != 401 || !strings.Contains(body, `"auth_error"`) {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+}
+
+func TestUnlockFlow(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "correct horse")
+	kc := newFakeKeychain()
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks != nil || !strings.Contains(v.reason, "/v1/unlock") {
+		t.Fatalf("reason %q", v.reason)
+	}
+	h := newHandler(4321, "s3cret", "dev", v)
+	if got := health(t, h); got != `"locked":true,"identity":null` {
+		t.Fatal(got)
+	}
+	rec, body := post(t, h, `{"password":"wrong"}`)
+	if rec.Code != 401 || body != `{"ok":false,"error":"auth_error","message":"password verification failed"}` {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+	if len(kc.items) != 0 || v.ks != nil {
+		t.Fatal("wrong password stored or unlocked")
+	}
+	rec, body = post(t, h, `{"password":"correct horse"}`)
+	if rec.Code != 200 || body != `{"ok":true,"data":{"stored":"keychain"}}` {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+	if kc.items["acct"] != "correct horse" {
+		t.Fatal("password not stored")
+	}
+	if got := health(t, h); got != `"locked":false,"identity":"alice"` {
+		t.Fatal(got)
+	}
+	for _, pw := range []string{"correct horse", "wrong"} {
+		if rec, body := post(t, h, `{"password":"`+pw+`"}`); rec.Code != 409 || !strings.Contains(body, `"write_conflict"`) {
+			t.Fatalf("%d %s", rec.Code, body)
+		}
+	}
+}
+
+func TestAutoUnlockFromKeychain(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "pw")
+	kc := newFakeKeychain()
+	kc.items["acct"] = "stale"
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks != nil || !strings.Contains(v.reason, "does not unlock") {
+		t.Fatalf("reason %q", v.reason)
+	}
+	kc.items["acct"] = "pw"
+	v = newVault(kc, "acct")
+	autoUnlock(v)
+	if v.ks == nil || v.ks.MasterKey == nil {
+		t.Fatalf("reason %q", v.reason)
+	}
+}
+
+func TestUnencryptedKeystoreIsUnlocked(t *testing.T) {
+	useDataDir(t)
+	ks, _ := identity.LoadKeyStore()
+	if _, err := identity.CreateIdentity(ks, "plain"); err != nil {
+		t.Fatal(err)
+	}
+	kc := newFakeKeychain()
+	kc.getErr = keychain.ErrUnsupported
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	if got := health(t, newHandler(4321, "", "dev", v)); got != `"locked":false,"identity":"plain"` {
+		t.Fatal(got)
+	}
+}
+
+func TestUnlockKeychainWriteFails(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "pw")
+	kc := newFakeKeychain()
+	v := newVault(kc, "acct")
+	autoUnlock(v)
+	kc.setErr = errors.New("keychain access failed (security exit status 51)")
+	h := newHandler(4321, "s3cret", "dev", v)
+	rec, body := post(t, h, `{"password":"pw"}`)
+	if rec.Code != 503 || !strings.Contains(body, `"other_error"`) || strings.Contains(body, `"pw"`) {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+	if v.ks != nil {
+		t.Fatal("unlocked without storing the password")
+	}
+}
+
+func TestUnlockRequestValidation(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "pw")
+	v := newVault(newFakeKeychain(), "acct")
+	h := newHandler(4321, "s3cret", "dev", v)
+	cases := map[string]int{
+		``:                     400,
+		`not json`:             400,
+		`{"password":"pw"} {}`: 400,
+		`{"password":""}`:      400,
+		`{"password":null}`:    400,
+		`{"password":"` + strings.Repeat("x", 1025) + `"}`:           400,
+		`{"password":"pw","x":"` + strings.Repeat("y", 1<<20) + `"}`: 413,
+		`{"password":"pw"} "` + strings.Repeat("y", 1<<20) + `"`:     413,
+	}
+	for body, want := range cases {
+		req := httptest.NewRequest("POST", "/v1/unlock", strings.NewReader(body))
+		req.ContentLength = -1 // streamed: only MaxBytesReader can stop it
+		req.Host = "127.0.0.1:4321"
+		req.Header.Set("Authorization", "Bearer s3cret")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want || !strings.Contains(rec.Body.String(), `"user_error"`) {
+			t.Fatalf("body %.40q: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if rec, _ := do(t, h, "GET", "/v1/unlock", "127.0.0.1:4321", "Bearer s3cret"); rec.Code != 405 || rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("GET = %d", rec.Code)
+	}
+	for ct, want := range map[string]int{"": 415, "text/plain": 415, "application/json": 401} {
+		req := httptest.NewRequest("POST", "/v1/unlock", strings.NewReader(`{"password":"pw"}`))
+		req.Host = "127.0.0.1:4321"
+		if want == 415 {
+			req.Header.Set("Authorization", "Bearer s3cret")
+		}
+		req.Header.Set("Content-Type", ct)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want || v.ks != nil {
+			t.Fatalf("content type %q = %d", ct, rec.Code)
+		}
+	}
+}
+
+func TestUnlockUnencryptedStoresNothing(t *testing.T) {
+	useDataDir(t)
+	kc := newFakeKeychain()
+	v := newVault(kc, "acct") // as if the auto unlock had failed
+	ks, _ := identity.LoadKeyStore()
+	if _, err := identity.CreateIdentity(ks, "plain"); err != nil {
+		t.Fatal(err)
+	}
+	rec, body := post(t, newHandler(4321, "s3cret", "dev", v), `{"password":"anything"}`)
+	if rec.Code != 409 || !strings.Contains(body, "no password") || len(kc.items) != 0 || v.ks == nil {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+}
+
+func TestClosedVaultRefuses(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "pw")
+	v := newVault(newFakeKeychain(), "acct")
+	v.closed = true
+	if rec, _ := post(t, newHandler(4321, "s3cret", "dev", v), `{"password":"pw"}`); rec.Code != 503 || v.ks != nil {
+		t.Fatalf("unlock after close = %d", rec.Code)
+	}
+	rec := httptest.NewRecorder()
+	v.withUnlocked(rec, func(*types.KeyStore, string) { t.Fatal("called after close") })
+	if rec.Code != 503 {
+		t.Fatal(rec.Code)
+	}
+}
+
+func TestConcurrentUnlockSucceedsOnce(t *testing.T) {
+	useDataDir(t)
+	seedKeystore(t, "pw")
+	v := newVault(newFakeKeychain(), "acct")
+	h := newHandler(4321, "s3cret", "dev", v)
+	var wg sync.WaitGroup
+	codes := make(chan int, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", "/v1/unlock", strings.NewReader(`{"password":"pw"}`))
+			req.Host = "127.0.0.1:4321"
+			req.Header.Set("Authorization", "Bearer s3cret")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			codes <- rec.Code
+			_, _ = do(t, h, "GET", "/health", "127.0.0.1:4321", "")
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	got := map[int]int{}
+	for c := range codes {
+		got[c]++
+	}
+	if got[200] != 1 || got[409] != 7 {
+		t.Fatalf("codes %v", got)
+	}
+}
+
+func TestWithUnlocked(t *testing.T) {
+	useDataDir(t)
+	v := newVault(newFakeKeychain(), "acct")
+	rec := httptest.NewRecorder()
+	called := false
+	v.withUnlocked(rec, func(*types.KeyStore, string) { called = true })
+	if called || rec.Code != 423 || !strings.Contains(rec.Body.String(), `"keystore_locked"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	autoUnlock(v)
+	v.withUnlocked(httptest.NewRecorder(), func(ks *types.KeyStore, pw string) { called = ks != nil && pw != "" })
+	if !called {
+		t.Fatal("fn not called once unlocked")
+	}
+}
