@@ -22,13 +22,16 @@ const (
 	migrateMarker  = ".migrated-from-agent24"
 	migratePending = ".migrate-pending"
 	migrateStaging = ".migrate-staging"
+	// migrateDiscarded keeps what a migration retry cleared out of the data
+	// directory, so nothing written there is ever deleted.
+	migrateDiscarded = ".migrate-discarded"
 )
 
 // skipOnMigrate are the old directory's lock files, which belong to the old
 // processes, the SQLite shared-memory index, which SQLite rebuilds, and the
 // names this migration itself uses.
 var skipOnMigrate = map[string]bool{"daemon.lock": true, "outbox.json.lock": true, "keystore.json.lock": true, "messages.db-shm": true,
-	migrateMarker: true, migratePending: true, migrateStaging: true}
+	migrateMarker: true, migratePending: true, migrateStaging: true, migrateDiscarded: true}
 
 // migrateLegacy runs on the first start of a data directory that Agent24
 // laid out as <root>/components/hyphae/data: it copies Agent24's old Hyphae
@@ -61,7 +64,7 @@ func migrate(dir string) (string, bool, error) {
 		return "", false, err
 	}
 	if shape && names[migratePending] && !names[migrateMarker] {
-		clearDataDir(dir) // a pending run kept the keystore locked, so it wrote nothing of value
+		clearDataDir(dir) // serve itself wrote nothing of value while pending
 		names = map[string]bool{migratePending: true}
 	}
 	if delete(names, migratePending); len(names) != 0 {
@@ -153,13 +156,30 @@ func dataDirNames(dir string) (map[string]bool, error) {
 	return names, err
 }
 
-// clearDataDir removes everything in dir except the held daemon.lock and
-// the pending marker. Only called while that marker licenses it.
+// clearDataDir empties dir for a migration retry, keeping the held
+// daemon.lock and the pending marker. Only called while that marker
+// licenses it. The staging directory is this migration's own and is
+// removed; anything else (a partly moved copy, or a keystore a CLI command
+// wrote while serve waited, which daemon.lock does not prevent) is moved
+// into migrateDiscarded/<time> rather than deleted, and logged.
 func clearDataDir(dir string) {
 	names, _ := dataDirNames(dir)
+	delete(names, migratePending)
+	delete(names, migrateDiscarded)
+	if names[migrateStaging] {
+		_ = os.RemoveAll(filepath.Join(dir, migrateStaging))
+		delete(names, migrateStaging)
+	}
+	if len(names) == 0 {
+		return
+	}
+	keep := filepath.Join(dir, migrateDiscarded, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.MkdirAll(keep, 0o700); err != nil {
+		return
+	}
 	for name := range names {
-		if name != migratePending {
-			_ = os.RemoveAll(filepath.Join(dir, name))
+		if os.Rename(filepath.Join(dir, name), filepath.Join(keep, name)) == nil {
+			fmt.Fprintf(os.Stderr, "hyphae serve: before retrying the migration, moved %s to %s\n", name, keep)
 		}
 	}
 }
