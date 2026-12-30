@@ -106,11 +106,12 @@ func TestServeHistoryEndpointsMatchCLI(t *testing.T) {
 	require.Equal(t, 200, code, body)
 	assert.JSONEq(t, fmt.Sprintf(`{"messages":[],"next_after":%d}`, int64(page.NextAfter)), string(envelopeData(t, body)))
 
-	// An unknown identity fails with the CLI's own error envelope.
+	// An unknown identity keeps the CLI's message; its other_error is 404
+	// identity_not_found over HTTP.
 	code, body = api("GET", "/v1/inbox?identity=nobody", "")
-	assert.Equal(t, 500, code)
+	assert.Equal(t, 404, code)
 	got := runScrubbed(t, t.TempDir(), data, "--json", "--data-dir", data, "history", "inbox", "--as", "nobody")
-	assert.JSONEq(t, strings.TrimSpace(got.stderr), body)
+	assert.JSONEq(t, httpRemap(t, strings.TrimSpace(got.stderr), "other_error", "identity_not_found"), body)
 }
 
 // POST /v1/messages answers like `agent msg --json`, errors included.

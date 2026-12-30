@@ -65,7 +65,7 @@ func TestIdentityExportEndpoint(t *testing.T) {
 	runCases(t, []apiCase{
 		{name: "ok", method: "POST", path: "/v1/identities/alice/export", ctype: js, body: `{"backup_password":"backup-pw"}`, status: 200, want: `"nickname":"alice","npub":"npub1`},
 		// The CLI answers an unknown nickname with other_error; serve keeps the code.
-		{name: "unknown", method: "POST", path: "/v1/identities/zed/export", ctype: js, body: `{"backup_password":"backup-pw"}`, status: 500, want: `"error":"other_error","message":"identity 'zed' not found"`},
+		{name: "unknown", method: "POST", path: "/v1/identities/zed/export", ctype: js, body: `{"backup_password":"backup-pw"}`, status: 404, want: `{"ok":false,"error":"identity_not_found","message":"identity 'zed' not found"}`},
 		{name: "missing backup password", method: "POST", path: "/v1/identities/alice/export", ctype: js, body: `{}`, status: 400, want: `"backup_password must be`},
 		{name: "keystore password refused", method: "POST", path: "/v1/identities/alice/export", ctype: js, body: `{"backup_password":"x","password":"pw"}`, status: 400, want: `"user_error"`},
 		{name: "wrong content type", method: "POST", path: "/v1/identities/alice/export", ctype: "text/plain", body: `{"backup_password":"x"}`, status: 415, want: `"user_error"`},

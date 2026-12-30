@@ -67,7 +67,7 @@ func TestInboxEndpoint(t *testing.T) {
 	runMessageCases(t, []apiCase{
 		{name: "ok", method: "GET", path: "/v1/inbox", status: 200, want: `"seq":1,"id":"m1"`},
 		{name: "readable while locked", method: "GET", path: "/v1/inbox?limit=1", locked: true, status: 200, want: `"next_after":1}`},
-		{name: "unknown identity, other_error like the CLI", method: "GET", path: "/v1/inbox?identity=nobody", status: 500, want: `"other_error"`},
+		{name: "unknown identity", method: "GET", path: "/v1/inbox?identity=nobody", status: 404, want: `{"ok":false,"error":"identity_not_found","message":"identity 'nobody' not found"}`},
 		{name: "limit 0", method: "GET", path: "/v1/inbox?limit=0", status: 400, want: `limit must be an integer from 1 to 200`},
 		{name: "limit 201", method: "GET", path: "/v1/inbox?limit=201", status: 400, want: `"user_error"`},
 		{name: "after negative", method: "GET", path: "/v1/inbox?after=-1", status: 400, want: `after must be`},
@@ -121,7 +121,7 @@ func TestConversationEndpoint(t *testing.T) {
 		{name: "npub", method: "GET", path: "/v1/history/conversation?with=" + bobNpub, status: 200, want: `"id":"m2"`},
 		{name: "with missing", method: "GET", path: "/v1/history/conversation", status: 400, want: `with is required`},
 		{name: "unknown contact", method: "GET", path: "/v1/history/conversation?with=zed", status: 400, want: `not a known nickname`},
-		{name: "unknown identity, other_error like the CLI", method: "GET", path: "/v1/history/conversation?with=bob&identity=zed", status: 500, want: `identity 'zed' not found`},
+		{name: "unknown identity", method: "GET", path: "/v1/history/conversation?with=bob&identity=zed", status: 404, want: `"error":"identity_not_found","message":"identity 'zed' not found"`},
 		{name: "limit", method: "GET", path: "/v1/history/conversation?with=bob&limit=0", status: 400, want: `limit must be`},
 		{name: "no bearer", method: "GET", path: "/v1/history/conversation?with=bob", auth: "-", status: 401, want: `"auth_error"`},
 		{name: "method", method: "DELETE", path: "/v1/history/conversation", status: 405, want: `"user_error"`},
@@ -251,5 +251,21 @@ func TestInboxPaging(t *testing.T) {
 		if strings.Join(ids, " ") != c.ids || page.Data.NextAfter != c.next {
 			t.Errorf("%q: got %v next_after %d; want %q next_after %d", c.query, ids, page.Data.NextAfter, c.ids, c.next)
 		}
+	}
+}
+
+// With no identity given and no default identity, the reads answer 409
+// no_identity instead of the CLI's other_error for an empty nickname.
+func TestNoDefaultIdentity(t *testing.T) {
+	useDataDir(t)
+	h := newHandler(4321, "s3cret", "dev", newVault(newFakeKeychain(), "acct"))
+	for _, path := range []string{"/v1/inbox", "/v1/history/conversation?with=bob"} {
+		code, body := call(t, h, "GET", path, "", "", "")
+		if code != 409 || body != `{"ok":false,"error":"no_identity","message":"no default identity; create one first"}` {
+			t.Errorf("%s = %d %s", path, code, body)
+		}
+	}
+	if code, body := call(t, h, "GET", "/v1/inbox?identity=zed", "", "", ""); code != 404 || !strings.Contains(body, `"identity_not_found"`) {
+		t.Errorf("named = %d %s", code, body)
 	}
 }
