@@ -408,6 +408,11 @@ func TestSaveRecordOnly(t *testing.T) {
 	if err := SaveRecordOnly(alice, rec, now); err != nil {
 		t.Fatalf("same record again: %v", err)
 	}
+	var indented bytes.Buffer
+	_ = json.Indent(&indented, rec, "", "  ")
+	if err := SaveRecordOnly(alice, indented.Bytes(), now); err != nil {
+		t.Fatalf("same record, other spacing: %v", err)
+	}
 	if err := SaveRecordOnly(alice, recJSON(alice, iid, `,"goal":"other"`), now); err == nil {
 		t.Fatal("another record took a used iid")
 	}
