@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_release_artifacts as build  # noqa: E402
@@ -112,6 +114,46 @@ class ServeFinalizeTests(unittest.TestCase):
         self.assertEqual(re.search(r'HTTPContractVersion\s*=\s*"([^"]+)"', serve_go).group(1), fin.SERVE_CONTRACT_TESTED)
         for flag in ("port", "launch-secret-stdin"):
             self.assertIn(f'Name: "{flag}"', serve_go)
+
+    def test_consistency_check_validates_serve_lock(self) -> None:
+        self.assertEqual(self.run_main(None, "--serve")[0], 0)
+        lock = self.read("hyphae.lock.json")
+        lock["run"]["secret"] = "argv"  # assets still match the files; only the lock schema is wrong
+        with self.assertRaises(chk.LockInvalid):
+            fin.consistency_check(self.out, lock, self.read("artifact-manifest.json"))
+
+    def test_serve_size_limits(self) -> None:
+        for name in ("MAX_ARCHIVE_BYTES", "MAX_UNPACKED_BYTES"):
+            with self.subTest(name), mock.patch.object(fin, name, 16):
+                code, err = self.run_main(None, "--serve")
+                self.assertIn("512 MiB packed / 1 GiB unpacked", err)
+                self.assert_no_output(code)
+
+
+class CheckServeArchiveTests(unittest.TestCase):
+    def check(self, members: list[tuple[str, bytes, int]], unpacked_limit: int = fin.MAX_UNPACKED_BYTES) -> None:
+        manifest = {"platforms": {"darwin-arm64": {"binaries": {"hyphae": {"sha256": hashlib.sha256(base.MACHO).hexdigest()}}}}}
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(fin, "MAX_UNPACKED_BYTES", unpacked_limit):
+            path = Path(temp) / fin.SERVE_ARCHIVE
+            with tarfile.open(path, "w:gz") as tar:
+                for name, data, mode in members:
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(data), mode
+                    tar.addfile(info, io.BytesIO(data))
+            fin.check_serve_archive(path, ["hyphae"], manifest)
+
+    def test_good_archive_passes(self) -> None:
+        self.check([("hyphae", base.MACHO, 0o755)])
+
+    def test_bad_archives_rejected(self) -> None:
+        for message, members, limit in (
+            ("unexpected members", [("hyphae", base.MACHO, 0o755), ("extra", b"x", 0o755)], fin.MAX_UNPACKED_BYTES),
+            ("unexpected members", [("hyphae", base.MACHO, 0o644)], fin.MAX_UNPACKED_BYTES),
+            ("recorded darwin hyphae", [("hyphae", b"not the signed cli", 0o755)], fin.MAX_UNPACKED_BYTES),
+            ("more than 1 GiB", [("hyphae", base.MACHO, 0o755)], 16),
+        ):
+            with self.subTest(message, members=members), self.assertRaisesRegex(fin.BuildError, message):
+                self.check(members, limit)
 
 
 if __name__ == "__main__":
