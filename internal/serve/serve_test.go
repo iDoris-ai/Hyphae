@@ -33,7 +33,7 @@ func TestHealthShape(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	want := `{"service":"hyphae","contract_version":"2.0","binary_version":"v9","ready":true,"locked":true,"identity":null,"relays":[]}`
+	want := `{"service":"hyphae","contract_version":"2.1","binary_version":"v9","ready":true,"locked":true,"identity":null,"relays":[]}`
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Fatalf("health body\n got %s\nwant %s", got, want)
 	}

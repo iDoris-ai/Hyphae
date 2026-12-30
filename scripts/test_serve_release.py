@@ -67,7 +67,7 @@ class ServeFinalizeTests(unittest.TestCase):
         self.assertEqual(lock, {
             "schema": 2, "id": "hyphae", "version": SERVE_TAG,
             "source": {"repo": "https://github.com/iDoris-ai/Hyphae", "commit": self.commit},
-            "contract": {"name": "hyphae", "major": 2, "min_minor": 0, "tested": "2.0"},
+            "contract": {"name": "hyphae", "major": 2, "min_minor": 1, "tested": "2.1"},
             "assets": {"darwin-arm64": {
                 "name": "hyphae-serve-darwin-arm64.tar.gz",
                 "url": f"https://github.com/iDoris-ai/Hyphae/releases/download/{SERVE_TAG}/hyphae-serve-darwin-arm64.tar.gz",
