@@ -119,11 +119,12 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 	// request touches the keystore after a successor may hold the lock; the
 	// wait is bounded because a CLI writer can hold the keystore flock.
 	v.mu.Lock()
+	// Set before the server starts so no write request slips past the gate.
+	v.migrating.Store(pending)
 	go func() {
 		defer v.mu.Unlock()
 		if pending {
 			v.pending = true
-			v.migrating.Store(true)
 			v.reason = "the first-start migration of the old data is pending; restart serve once the old hyphae daemon has stopped"
 			return
 		}

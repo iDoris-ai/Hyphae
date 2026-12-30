@@ -32,6 +32,7 @@ func TestGroupReadEndpoints(t *testing.T) {
 
 		{name: "history unknown group", method: "GET", path: g + "/history", status: 400, want: `"error":"user_error"`},
 		{name: "history limit text", method: "GET", path: g + "/history?limit=ten", status: 400, want: `"message":"limit must be an integer"`},
+		{name: "history limit too big", method: "GET", path: g + "/history?limit=201", status: 400, want: `"message":"limit must be at most 200"`},
 		{name: "history limit zero", method: "GET", path: g + "/history?limit=0", status: 400, want: `"message":"--limit must be at least 1, got 0"`},
 		{name: "history method", method: "PUT", path: g + "/history", status: 405, want: `"user_error"`},
 
