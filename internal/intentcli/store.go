@@ -12,12 +12,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
 
 	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/social"
+	"github.com/iDoris-ai/hyphae/internal/social/intent2"
 )
+
+// RecordFile is a local intent record and the card event that published it.
+type RecordFile struct {
+	IID    string
+	Record json.RawMessage
+	Event  json.RawMessage
+}
 
 // Records, the event-ID index, and sessions share one file per identity so a
 // flock around the read-modify-write cannot update one without the others.
@@ -46,6 +57,187 @@ type stateLoc struct {
 const stateFile = "state.bin"
 
 var errUnchanged = errors.New("unchanged")
+
+// SaveRecord stores rec and the intent card that published it, indexed by
+// event ID. The card must be signed by sk, rec's principal.key, and carry
+// rec's d tag. rec must validate at the card's created_at, and the card body
+// must be exactly CardBody(rec) plus via, so nothing beyond the public
+// projection is stored as a resendable event (01 §3.2, §4.1). A published
+// intent cannot change (01 §3.4): saving the same record and card again is a
+// no-op, and anything else for a stored iid is refused, except filling the
+// slot ReserveIID took for the same record. Publishers call ReserveIID first.
+func SaveRecord(sk nostr.SecretKey, rec, event []byte) error {
+	r, err := intent2.ParseRecord(rec)
+	if err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	me := sk.Public().Hex()
+	if !hexChars(r.IID, 32) || r.Principal.Key != me {
+		return errors.New("intent store: record needs a hex iid and principal.key of this identity")
+	}
+	ev, env, err := openRawCard(event)
+	if err != nil {
+		return err
+	}
+	if env.Author != me {
+		return errors.New("intent store: card is not signed by this identity")
+	}
+	if ev.Tags.Find("d")[1] != cardD(sk, r.IID) {
+		return errors.New("intent store: card d tag does not belong to this record")
+	}
+	if err := r.Validate(env.CreatedAt); err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	var body map[string]any
+	dec := json.NewDecoder(bytes.NewReader(env.Content))
+	dec.UseNumber()
+	_ = dec.Decode(&body) // OpenCard parsed it
+	delete(body, "via")
+	if !sameJSON(body, CardBody(r)) {
+		return errors.New("intent store: card body is not the record's public projection")
+	}
+	return update(sk, func(st *identityState) error {
+		if old, ok := st.Records[r.IID]; ok && !(old.Reserved > 0 && bytes.Equal(old.Record, rec)) {
+			_, oldEnv, err := openRawCard(old.Event)
+			if err != nil || oldEnv.ID != env.ID || !bytes.Equal(old.Record, rec) {
+				return errors.New("intent store: this intent is already published; withdraw it and publish a new record")
+			}
+			return errUnchanged
+		}
+		st.Records[r.IID] = recordDisk{Record: json.RawMessage(rec), Event: json.RawMessage(event)}
+		st.Index[env.ID] = r.IID
+		return nil
+	})
+}
+
+// reserveTTL is how long a reservation holds without its card being saved;
+// a publish takes seconds, so an older one is a crashed publisher's.
+const reserveTTL = 10 * 60
+
+// ReserveIID claims rec's iid before its card is signed and published, so two
+// processes cannot both publish it. rec must validate at now. It fails if the
+// iid is already published, used by another record, or reserved less than
+// reserveTTL ago. SaveRecord fills the reservation with the same rec bytes; a
+// caller whose ReserveIID failed must not sign or save.
+func ReserveIID(sk nostr.SecretKey, rec []byte, now int64) error {
+	r, err := intent2.ParseRecord(rec)
+	if err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	if now <= 0 || !hexChars(r.IID, 32) || r.Principal.Key != sk.Public().Hex() {
+		return errors.New("intent store: reservation needs a positive time, a hex iid and principal.key of this identity")
+	}
+	if err := r.Validate(now); err != nil {
+		return fmt.Errorf("intent store: record: %w", err)
+	}
+	return update(sk, func(st *identityState) error {
+		if old, ok := st.Records[r.IID]; ok && (old.Reserved == 0 || now-old.Reserved < reserveTTL) {
+			return errors.New("intent store: iid is already published, reserved or used by another record")
+		}
+		st.Records[r.IID] = recordDisk{Record: json.RawMessage(rec), Reserved: now}
+		return nil
+	})
+}
+
+// CardBody is rec's public intent body (01 §3.2) without via, which the
+// publisher adds ("agent" or "human").
+func CardBody(r *intent2.Record) map[string]any {
+	b := map[string]any{"v": 2, "type": "intent", "category": r.Category, "pv": r.PV, "summary": r.Summary, "expires_at": r.ExpiresAt}
+	opt := map[string]any{"role": r.Role, "area": r.Area, "geo": r.Geo}
+	for k, v := range opt {
+		if v != "" {
+			b[k] = v
+		}
+	}
+	if r.Window != nil {
+		b["window"] = r.Window
+	}
+	if r.Party != nil {
+		b["party"] = r.Party
+	}
+	offer, need := r.Card()
+	if len(offer) > 0 {
+		b["offer"] = offer
+	}
+	if len(need) > 0 {
+		b["need"] = need
+	}
+	return b
+}
+
+// sameJSON compares two values by their JSON encoding, numbers as written.
+func sameJSON(a, b any) bool {
+	norm := func(v any) any {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var out any
+		if err := dec.Decode(&out); err != nil {
+			return err
+		}
+		return out
+	}
+	return reflect.DeepEqual(norm(a), norm(b))
+}
+
+// LoadRecord reads the record saved for iid.
+func LoadRecord(sk nostr.SecretKey, iid string) (RecordFile, error) {
+	if !hexChars(iid, 32) {
+		return RecordFile{}, errors.New("intent store: bad iid")
+	}
+	var out RecordFile
+	err := view(sk, func(st *identityState) error {
+		disk, ok := st.Records[iid]
+		if !ok {
+			return os.ErrNotExist
+		}
+		out = RecordFile{iid, disk.Record, disk.Event}
+		return nil
+	})
+	return out, err
+}
+
+// ListRecords returns saved records ordered by iid.
+func ListRecords(sk nostr.SecretKey) ([]RecordFile, error) {
+	var out []RecordFile
+	err := view(sk, func(st *identityState) error {
+		for iid, disk := range st.Records {
+			out = append(out, RecordFile{iid, disk.Record, disk.Event})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].IID < out[j].IID })
+		return nil
+	})
+	return out, err
+}
+
+// LookupIID maps a published intent event ID to the local record iid. An
+// unknown event ID is an os.ErrNotExist error.
+func LookupIID(sk nostr.SecretKey, eventID string) (string, error) {
+	if !social.ValidHex32(eventID) {
+		return "", errors.New("intent store: bad event id")
+	}
+	var iid string
+	err := view(sk, func(st *identityState) error {
+		var ok bool
+		if iid, ok = st.Index[eventID]; !ok {
+			return fmt.Errorf("intent store: unknown intent event: %w", os.ErrNotExist)
+		}
+		return nil
+	})
+	return iid, err
+}
+
+func openRawCard(raw json.RawMessage) (nostr.Event, social.Envelope, error) {
+	var ev nostr.Event
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return ev, social.Envelope{}, err
+	}
+	env, err := OpenCard(&ev)
+	return ev, env, err
+}
 
 func update(sk nostr.SecretKey, fn func(*identityState) error) error {
 	return withState(sk, func(loc stateLoc, st *identityState) error {
