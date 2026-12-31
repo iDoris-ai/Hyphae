@@ -44,24 +44,46 @@ var (
 	// arrive, so offer it again. Only these wait: anything before respond
 	// (Open), a disclose whose round is ahead (own round skipped, or the peer
 	// behind), a propose whose base is not yet known or the crossing base
-	// terms are missing, an accept of an unknown proposal, a confirm before
-	// Matched, a reveal before Confirmed. (A propose on an older chain link is
-	// "not yet" too, though in practice it never applies.)
+	// terms are missing, A's counter of its own current proposal (B's counter
+	// of the same base would turn it into a crossing A wins), an accept of an
+	// unknown proposal, a confirm before Matched, a reveal before Confirmed.
+	// (A propose on an older chain link is "not yet" too, though in practice
+	// it never applies.)
 	ErrRejected = errors.New("intent2: message not allowed now")
-	// ErrVoid is final, the same verdict on every replica (it depends only on
-	// the message, the card and messages that must precede it): never offer
-	// the message again. Void: a crossing loser (01 §3.3 rule 1); an accept
-	// of a void or superseded proposal, or signed after valid_until (rule 10);
-	// a message over the cap (§3.5; honest play stays near 11 per side, so a
-	// sender that applies its own messages first never sends one); a second
-	// respond, or one from A; a disclose of a round already used; a respond or
-	// disclose with a field the dictionary refuses; a propose in Matched,
-	// while the proposer's accept of the current proposal stands (rule 4),
-	// twice in a row, over the cap, or with terms the dictionary refuses; a
-	// second accept of the current proposal; a confirm in Matched of another
-	// proposal, a second one, or signed after the Matched deadline (rule 9);
-	// a second reveal; a decline or withdraw by a side that confirmed; a
-	// withdraw by B.
+	// ErrVoid is final: never offer the message again; the session does not
+	// change. Void: a crossing loser (01 §3.3 rule 1); an accept of a void or
+	// superseded proposal, or signed after valid_until (rule 10); a message
+	// over the cap (§3.5); a second respond, or one from A; a disclose of a
+	// round already used; a respond or disclose with a field or ask key the
+	// dictionary refuses; a propose in Matched, while the proposer's accept
+	// of the current proposal stands (rule 4), by B twice in a row, over the
+	// cap, with terms the dictionary refuses, or with full terms once the
+	// chain moved past its opening proposal; a second accept of the
+	// current proposal; a confirm in Matched of another proposal, a second
+	// one, or signed after the Matched deadline (rule 9); a second reveal; a
+	// decline or withdraw by a side that confirmed; a withdraw by B.
+	//
+	// Messages an honest sender sends (it applies each of its own messages
+	// locally before sending) get the same verdict on every replica whatever
+	// the arrival order. A buggy or dishonest sender can make the verdict
+	// depend on arrival order; arrival order, not a canonical order, decides
+	// these until the fold of 28/35:
+	//   - Two messages one side sent without seeing each other: duplicate
+	//     respond, disclose of the same round, accept, confirm or reveal, or
+	//     two proposals by one side on the same base. The first to arrive
+	//     applies and the other is void, so replicas can keep different ones.
+	//   - The cap counts messages in the order they applied, so which one
+	//     ends up over 16 depends on arrival order. Honest play stays near 11
+	//     per side and never reaches it.
+	//   - Rule 4: a side's counter of P is void if that side's own accept of
+	//     P arrived first, and applies (voiding the accept) otherwise.
+	//   - Same state, different error: a proposal that can never apply may be
+	//     ErrVoid on one replica and stay ErrRejected on another (B's second
+	//     counter of A's P is a losing crossing right after B's first counter
+	//     Y, but a propose on an older link once A countered Y; likewise B's
+	//     counter Z of Y when A's same-side counter X of P is still waiting,
+	//     versus after X won the crossing). Neither replica applies it.
+	// ErrExpired is outside this: it depends on the local clock.
 	ErrVoid = errors.New("intent2: message is void")
 )
 
@@ -265,7 +287,7 @@ func (s *Session) Apply(m Message, now int64) error {
 	var ok, never bool // never: void (see ErrVoid), otherwise "not yet"
 	switch b := m.Body.(type) {
 	case *Respond: // only B, only once, only in Open, which never comes back
-		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields)
+		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields) && s.askOK(b.Ask)
 		never = !ok
 		if ok {
 			s.state = Responded // B's round 0
@@ -275,7 +297,7 @@ func (s *Session) Apply(m Message, now int64) error {
 		// Round n+1 needs both sides at round n. Not frozen by an accept, and
 		// still applied in Matched and Confirmed: a disclose crossing the other
 		// side's accept, or replayed late, must apply in every order.
-		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields)
+		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields) || !s.askOK(b.Ask)
 		if !never && (engaged || s.state == Matched || s.state == Confirmed) && b.Round <= MaxRound &&
 			b.Round == s.round[side]+1 && s.round[1-side] >= s.round[side] {
 			ok = true
@@ -363,6 +385,9 @@ func (s *Session) fieldsOK(fields map[string]any) bool {
 		return !sp.Sensitive && !sp.RevealOnly && s.sc.CheckValue(k, v) == nil
 	})
 }
+
+// askOK: every ask key passes CheckAsk (vacuous for an unknown scenario).
+func (s *Session) askOK(keys []string) bool { return s.sc == nil || s.sc.CheckAsk(keys) == nil }
 
 // termsOK: every term key is term-usable in the dictionary, with a valid term
 // value (checkTermValue: a meal budget cap, a single trade method).

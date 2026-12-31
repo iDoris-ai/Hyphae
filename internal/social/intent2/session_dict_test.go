@@ -72,6 +72,20 @@ func TestDisclosedFieldsCheckedAgainstDictionary(t *testing.T) {
 	hd.ok(pkB, respond2(`"gender":"f","age_band":"30_34"`), Responded)
 }
 
+// #453 N6: ask keys go through CheckAsk too; an unknown, sensitive or
+// reveal-only ask voids the whole message.
+func TestAskCheckedAgainstDictionary(t *testing.T) {
+	h := tradeHarness(t)
+	h.bad(pkB, t0+10, ref("respond", `,"fields":{"inspect":true},"ask":["color"],"via":"agent"`), ErrVoid)
+	h.ok(pkB, ref("respond", `,"fields":{"inspect":true},"ask":["cond"],"via":"agent"`), Responded)
+	h.bad(pkA, t0+10, ref("disclose", `,"round":1,"fields":{"cond":"good"},"ask":["color"]`), ErrVoid)
+	h.bad(pkA, t0+10, ref("disclose", `,"round":1,"fields":{"cond":"good"},"ask":["contact"]`), ErrVoid)
+	if _, ok := h.s.View(0)["cond"]; ok {
+		t.Fatal("a void disclose reached the view")
+	}
+	h.ok(pkA, ref("disclose", `,"round":1,"fields":{"cond":"good"},"ask":["inspect"]`), Disclosing)
+}
+
 func respond2(fields string) string {
 	return ref("respond", `,"fields":{`+fields+`},"via":"agent"`)
 }

@@ -116,6 +116,53 @@ func TestReplayOutOfOrderAndVoid(t *testing.T) {
 	}
 }
 
+// #453 question: B's accept of its own opening propB arrives before propB,
+// which then loses the crossing with A's propA. The accept is void too and
+// must not stay pending.
+func TestAcceptOfLaterVoidProposalNotPending(t *testing.T) {
+	alice, bob := nostr.Generate(), nostr.Generate()
+	now := nostr.Timestamp(1_700_000_000)
+	iid := strings.Repeat("cd", 16)
+	card := mustCard(t, alice, iid, now)
+	raw, _ := json.Marshal(card)
+	id := card.ID.Hex()
+	respondBody := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
+	propABody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"budget":1}}`
+	propBBody := `{"v":2,"type":"propose","intent":"` + id + `","terms":{"budget":2}}`
+	respond := mustMessage(t, bob, alice.Public(), respondBody, now+2)
+	propA := mustMessage(t, alice, bob.Public(), propABody, now+3)
+	propB := mustMessage(t, bob, alice.Public(), propBBody, now+3)
+	acceptBBody := `{"v":2,"type":"accept","intent":"` + id + `","proposal":"` + propB.ID.Hex() + `"}`
+	acceptB := mustMessage(t, bob, alice.Public(), acceptBBody, now+4)
+	f := SessionFile{
+		Intent: raw, IntentObservedAt: int64(now), Side: 0,
+		Peer: bob.Public().Hex(), Responder: bob.Public().Hex(), IID: iid,
+		Log: []LogEntry{
+			entry(t, respond, respondBody, now+2),
+			entry(t, propA, propABody, now+3),
+			entry(t, acceptB, acceptBBody, now+5),
+			entry(t, propB, propBBody, now+6),
+		},
+	}
+	r, err := replay(f, 1_800_000_000)
+	if err != nil || len(r.pending) != 0 || r.s.State() != intent2.Proposing {
+		t.Fatalf("state %v pending %d err %v", r.s.State(), len(r.pending), err)
+	}
+	if !errors.Is(r.fates[acceptB.ID.Hex()], intent2.ErrVoid) {
+		t.Fatalf("accept fate %v, want ErrVoid", r.fates[acceptB.ID.Hex()])
+	}
+	// Same when propB first waits as too early and turns void while retried.
+	late := now + social.MaxClockSkew + 100
+	propB = mustMessage(t, bob, alice.Public(), propBBody, late)
+	acceptBBody = `{"v":2,"type":"accept","intent":"` + id + `","proposal":"` + propB.ID.Hex() + `"}`
+	acceptB = mustMessage(t, bob, alice.Public(), acceptBBody, now+4)
+	f.Log[2], f.Log[3] = entry(t, acceptB, acceptBBody, now+5), entry(t, propB, propBBody, now+6)
+	r, err = replay(f, 1_800_000_000)
+	if err != nil || len(r.pending) != 0 || !errors.Is(r.fates[acceptB.ID.Hex()], intent2.ErrVoid) {
+		t.Fatalf("too early: pending %d accept fate %v err %v", len(r.pending), r.fates[acceptB.ID.Hex()], err)
+	}
+}
+
 func TestPendingCap(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
