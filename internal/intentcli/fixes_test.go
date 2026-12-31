@@ -128,6 +128,42 @@ func TestWithdrawTakesAsAndSkipsFinishedSessions(t *testing.T) {
 	require.ErrorContains(t, err, "want a session id")
 }
 
+func TestRevealStaysInTheLogAndIsSentOnce(t *testing.T) {
+	w := setupWorld(t, "accept")
+	_, session := runToProposing(t, w)
+	_, err := runIntent(t, addRelay("propose", session, "--as", "alice", "--set", "price=420000", "--accept")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("accept", session, "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	_, err = runIntent(t, addRelay("confirm", session, "--as", "bob")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	conf, err := runIntent(t, addRelay("confirm", session, "--as", "alice")...)
+	require.NoError(t, err)
+	require.NotNil(t, conf["reveal"], "bob confirmed first: alice reveals at once")
+
+	key := intent2.Key{Intent: session[:64], Responder: w.bobHex}
+	f, err := LoadSession(w.alice, key)
+	require.NoError(t, err)
+	types := []string{}
+	for _, ent := range f.Log {
+		var h struct{ Type string }
+		require.NoError(t, json.Unmarshal(ent.Plain, &h))
+		types = append(types, h.Type)
+	}
+	require.Contains(t, types, "reveal", "the reveal is not lost from the log")
+	again, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Empty(t, again["revealed"], "no second reveal")
+}
+
 func TestSyncRecoversAMessageSentButNotLogged(t *testing.T) {
 	w := setupWorld(t, "accept")
 	intentID := publishAlice(t, w)
@@ -395,4 +431,48 @@ func TestProposeAcceptAcksTheNewTermsDangers(t *testing.T) {
 	out, err := runIntent(t, addRelay("propose", session, "--as", "alice", "--set", "price=420000", "--set", "spot_kind=home", "--accept")...)
 	require.NoError(t, err)
 	require.NotNil(t, out["accept"])
+}
+
+// #444 review: my own friends_only gate holds on respond, before any session
+// exists or anything is published.
+func TestRespondHonoursMyFriendsOnlyGate(t *testing.T) {
+	w := setupWorld(t, "accept")
+	intentID := publishAlice(t, w)
+	rec := strings.Replace(w.bobRecord, `"friends_only": false`, `"friends_only": true`, 1)
+	require.NotEqual(t, w.bobRecord, rec)
+	require.NoError(t, os.WriteFile(w.bobFile, []byte(rec), 0600))
+	_, err := runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method")...)
+	require.ErrorContains(t, err, "gate.friends_only")
+	sessions, err := ListSessions(w.bob)
+	require.NoError(t, err)
+	require.Empty(t, sessions)
+	out, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Empty(t, out["skipped"])
+	sessions, err = ListSessions(w.alice)
+	require.NoError(t, err)
+	require.Empty(t, sessions)
+}
+
+// #444 review: an unsent session opened with another record is not reused,
+// and --timeout / --file are bounded.
+func TestRespondRefusesAnotherRecordsSessionAndBadInputs(t *testing.T) {
+	w := setupWorld(t, "accept")
+	intentID := publishAlice(t, w)
+	_, err := runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method", "--timeout", "9223372037")...)
+	require.ErrorContains(t, err, "--timeout 1..120")
+	big := filepath.Join(t.TempDir(), "big.json")
+	require.NoError(t, os.WriteFile(big, []byte(strings.Repeat(" ", maxRecordFile+1)), 0600))
+	_, err = runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", big, "--fields", "method")...)
+	require.ErrorContains(t, err, "larger than")
+
+	rf, err := LoadRecord(w.alice, strings.Repeat("aa", 16))
+	require.NoError(t, err)
+	f := SessionFile{Intent: rf.Event, IntentObservedAt: time.Now().Unix(), Side: 1,
+		Peer: w.aliceHex, Responder: w.bobHex, IID: strings.Repeat("cc", 16)}
+	other := strings.Replace(w.bobRecord, strings.Repeat("bb", 16), strings.Repeat("cc", 16), 1)
+	require.NoError(t, SaveRecordOnly(w.bob, []byte(other), time.Now().Unix()))
+	require.NoError(t, CreateSession(w.bob, f, 10))
+	_, err = runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method")...)
+	require.ErrorContains(t, err, "was opened with record "+strings.Repeat("cc", 16))
 }
