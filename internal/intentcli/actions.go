@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -169,6 +170,180 @@ func respondCmd() *cli.Command {
 			out := map[string]any{"session": sessionName(key), "message": mid, "relays_ok": ok}
 			common.Emit(e.jsonMode, out, func() {
 				fmt.Printf("responded to %s, session %s, message %s\n", want, sessionName(key), mid)
+			})
+			return nil
+		},
+	}
+}
+
+func discloseCmd() *cli.Command {
+	return &cli.Command{
+		Name:      "disclose",
+		Usage:     "EXPERIMENTAL: disclose fields at the next round (my last round + 1, <= 4)",
+		ArgsUsage: "<session>",
+		Flags: append(baseFlags(),
+			&cli.StringSliceFlag{Name: "fields", Usage: "Record keys to disclose, comma-separated", Required: true},
+			&cli.StringSliceFlag{Name: "ask", Usage: "Keys to ask the peer for, comma-separated"},
+		),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			e, err := openEnv(c)
+			if err != nil {
+				return err
+			}
+			key, f, err := sessionRef(e.sk, c.Args().First())
+			if err != nil {
+				return err
+			}
+			rec, err := recordOf(e.sk, f)
+			if err != nil {
+				return err
+			}
+			_, sess, err := loadSessionState(e.sk, key)
+			if err != nil {
+				return err
+			}
+			last := myRound(f, e.meHex)
+			round := last + 1
+			if round > intent2.MaxRound {
+				return userErr(fmt.Errorf("rounds exhausted (my last round %d)", last))
+			}
+			fields, err := fieldsFromRecord(rec, c.StringSlice("fields"), "r"+strconv.Itoa(round))
+			if err != nil {
+				return userErr(err)
+			}
+			ask := c.StringSlice("ask")
+			if err := validAsk(scenarioOf(rec), ask); err != nil {
+				return userErr(err)
+			}
+			body := map[string]any{"v": 2, "type": "disclose", "intent": key.Intent, "round": round, "fields": fields}
+			if len(ask) > 0 {
+				body["ask"] = ask
+			}
+			id, ok, err := e.send(ctx, key, sess, f.Peer, body)
+			if err != nil {
+				return err
+			}
+			out := map[string]any{"session": sessionName(key), "round": round, "message": id, "relays_ok": ok}
+			common.Emit(e.jsonMode, out, func() {
+				fmt.Printf("disclosed round %d in session %s, message %s\n", round, sessionName(key), id)
+			})
+			return nil
+		},
+	}
+}
+
+func declineCmd() *cli.Command {
+	return &cli.Command{
+		Name:      "decline",
+		Usage:     "EXPERIMENTAL: decline a session with a code (and optional reason)",
+		ArgsUsage: "<session>",
+		Flags: append(baseFlags(),
+			&cli.StringFlag{Name: "code", Usage: "no_fit terms human safety busy timeout", Required: true},
+			&cli.StringFlag{Name: "reason", Usage: "Free text (not allowed with no_fit)"},
+		),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			e, err := openEnv(c)
+			if err != nil {
+				return err
+			}
+			key, f, err := sessionRef(e.sk, c.Args().First())
+			if err != nil {
+				return err
+			}
+			_, sess, err := loadSessionState(e.sk, key)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"v": 2, "type": "decline", "intent": key.Intent, "code": c.String("code")}
+			if r := c.String("reason"); r != "" && c.String("code") == "no_fit" {
+				return userErr(fmt.Errorf("no_fit never carries a reason (01 §3.2)"))
+			} else if r != "" {
+				body["reason"] = r
+			}
+			id, ok, err := e.send(ctx, key, sess, f.Peer, body)
+			if err != nil {
+				return err
+			}
+			out := map[string]any{"session": sessionName(key), "message": id, "relays_ok": ok}
+			common.Emit(e.jsonMode, out, func() {
+				fmt.Printf("declined session %s, message %s\n", sessionName(key), id)
+			})
+			return nil
+		},
+	}
+}
+
+func withdrawCmd() *cli.Command {
+	return &cli.Command{
+		Name:      "withdraw",
+		Usage:     "EXPERIMENTAL: withdraw an intent; every live session of it gets the withdraw",
+		ArgsUsage: "<intent event id>",
+		Flags:     baseFlags(),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			e, err := openEnv(c)
+			if err != nil {
+				return err
+			}
+			want := c.Args().First()
+			if _, err := LookupIID(e.sk, want); err != nil {
+				return userErr(fmt.Errorf("not one of my intents: %w", err))
+			}
+			// A respond still on the relays (not synced yet) would open a live
+			// session later that never got the withdraw: bring those in first.
+			events, fetchFailed := fetchFn(ctx, e.relays, MessageFilter(e.meHex, 0, 0), 10*time.Second)
+			for i := range events {
+				if opened, other, err := e.openAny(&events[i]); err == nil {
+					if msg, err := intent2.Parse(opened); err == nil && msg.Type == "respond" && msg.Ref == want {
+						if key, err := e.route(msg, other, false); err == nil {
+							_ = AppendEvent(e.sk, key, events[i], opened.Content, nowFn())
+						}
+					}
+				}
+			}
+			sessions, err := ListSessions(e.sk)
+			if err != nil {
+				return err
+			}
+			sent, failed, code := []string{}, []string{}, common.ErrCodeNetwork
+			for _, f := range sessions {
+				id, err := eventIDOf(f.Intent)
+				if err != nil || id != want {
+					continue
+				}
+				key := intent2.Key{Intent: id, Responder: f.Responder}
+				_, sess, err := loadSessionState(e.sk, key)
+				if err == nil && sess.StateAt(nowFn()) == intent2.Confirmed {
+					err = userErr(errors.New("confirmed by both sides: withdraw no longer applies"))
+				} else if err == nil && sess.StateAt(nowFn()).Terminal() {
+					continue // already over
+				}
+				if err == nil && sess.Confirmed(f.Side) {
+					err = userErr(errors.New("I confirmed: withdraw is no longer allowed (01 §3.3 rule 6)"))
+				} else if err == nil {
+					var mid string
+					if mid, _, err = e.send(ctx, key, sess, f.Peer, map[string]any{"v": 2, "type": "withdraw", "intent": id}); err == nil {
+						sent = append(sent, mid)
+						continue
+					}
+				}
+				failed = append(failed, sessionName(key)+": "+err.Error())
+				if ee := (*common.ExitError)(nil); !errors.As(err, &ee) || ee.Code != common.ErrCodeNetwork {
+					code = common.ErrCodeUser // a refusal, not a transient failure
+					if ee != nil {
+						code = ee.Code
+					}
+				}
+			}
+			if len(fetchFailed) > 0 {
+				failed = append(failed, fmt.Sprintf("relays %v failed: unsynced responders may have been missed", fetchFailed))
+			}
+			out := map[string]any{"intent": want, "sessions": len(sent), "messages": sent, "failed": failed}
+			if len(failed) > 0 { // the others were still sent
+				return common.NewExitErrorWithData(code,
+					fmt.Errorf("withdraw sent in %d session(s), failed in %d: %v", len(sent), len(failed), failed), out)
+			}
+			common.Emit(e.jsonMode, out, func() {
+				fmt.Printf("withdrew intent %s from %d session(s)\n", want, len(sent))
 			})
 			return nil
 		},
