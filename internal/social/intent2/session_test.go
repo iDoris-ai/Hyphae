@@ -366,7 +366,9 @@ func TestMatchedExpiry48h(t *testing.T) {
 	if got := h.s.StateAt(now + matchedTTL + 1); got != Expired {
 		t.Fatalf("StateAt past matchedAt+48h = %d, want Expired", got)
 	}
-	if err := h.s.Apply(h.msg(pkA, now+matchedTTL+1, confirmNoProp), now+matchedTTL+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
+	// Signed past the deadline: void on every replica (rule 9); the clock
+	// leaves Matched to StateAt, so an in-time confirm could still land.
+	if err := h.s.Apply(h.msg(pkA, now+matchedTTL+1, confirmNoProp), now+matchedTTL+1); !errors.Is(err, ErrVoid) || h.s.StateAt(now+matchedTTL+1) != Expired {
 		t.Fatalf("confirm past 48h: %v, state %d", err, h.s.State())
 	}
 }

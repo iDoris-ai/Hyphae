@@ -198,9 +198,10 @@ func sessionFixture(t *testing.T) (alice, bob nostr.SecretKey, card *nostr.Event
 	return alice, bob, card, intent2.Key{Intent: card.ID.Hex(), Responder: bob.Public().Hex()}, now
 }
 
-// TestReplayClockStartsAtUnblock: accepts buffered before a late respond
-// match when the respond arrives, so the 48h Matched window starts then.
-func TestReplayClockStartsAtUnblock(t *testing.T) {
+// TestReplayMatchedClockIsSigned: accepts buffered before a late respond
+// match when the respond arrives, but the 48h Matched window starts at the
+// later accept's signed time (01 §3.3 rule 9), the same on both replicas.
+func TestReplayMatchedClockIsSigned(t *testing.T) {
 	alice, bob := nostr.Generate(), nostr.Generate()
 	now := nostr.Timestamp(1_700_000_000)
 	iid := strings.Repeat("ab", 16)
@@ -208,7 +209,7 @@ func TestReplayClockStartsAtUnblock(t *testing.T) {
 	raw, _ := json.Marshal(card)
 	id := card.ID.Hex()
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
-	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"k":"v"},"via":"agent"}`
+	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	late := now + 3*86400
 	f := SessionFile{Intent: raw, IntentObservedAt: int64(now), Side: 0,
 		Peer: bob.Public().Hex(), Responder: bob.Public().Hex(), IID: iid,
@@ -221,8 +222,11 @@ func TestReplayClockStartsAtUnblock(t *testing.T) {
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("replay: pending %d err %v", len(pending), err)
 	}
-	if st := s.StateAt(int64(late) + 60); st != intent2.Matched {
-		t.Fatalf("state a minute after the match: %v, want Matched", st)
+	if s.State() != intent2.Matched || s.Deadline() != int64(now)+4+48*3600 {
+		t.Fatalf("state %v deadline %d, want Matched until the later accept + 48h", s.State(), s.Deadline())
+	}
+	if st := s.StateAt(int64(late) + 60); st != intent2.Expired {
+		t.Fatalf("state a minute after the late match: %v, want Expired", st)
 	}
 }
 

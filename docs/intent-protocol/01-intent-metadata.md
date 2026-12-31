@@ -211,7 +211,7 @@ Confirmed 之前 ── 超过 expires_at ──▶ Expired（提案的 valid_un
 7. `confirm` 只在 Matched 状态有效，且必须指向促成 Matched 的那个提案。
 8. Confirmed、Declined、Withdrawn、Expired 是终态。Confirmed 之后只接受每方一条 `reveal`，以及迟到的 `disclose`（规则 5）。
    - 已知限制（体验版）：`decline` 与 `withdraw` 同时发出时，先到的决定终态名，两边可能一边 Declined、一边 Withdrawn；两者都表示「没谈成」，不影响任何交付。同理，进入 Declined 或 Withdrawn 后迟到的消息一律丢弃，两边记下的计数、`accept`/`confirm` 标志、视图和当前提案可能不同；只保证两边都是「没谈成」、都没有交出联系方式。一方违反规则 4（接受对方提案后又发新的开局提案）只能在自己的客户端之外做到，结果是会话卡住到过期，不会泄露联系方式。
-9. Matched 后迟迟没人确认：`expires_at` 和「Matched 后 48 小时」中较早的一个一过即 Expired（提案的 `valid_until` 只管接受，不缩短这个期限）。Confirmed 之后不再过期，`reveal` 没有截止时间。
+9. Matched 后迟迟没人确认：`expires_at` 和「Matched 后 48 小时」中较早的一个一过即 Expired（提案的 `valid_until` 只管接受，不缩短这个期限）。「Matched 时刻」取促成 Matched 的两条 `accept` 中**较晚的签名时间**（两边日志里都有这两条，和 `valid_until` 一样按签名时间），不是本地收到的时间，所以两边的期限是同一个；本地时钟只判断「现在」是否已过这个期限。`confirm` 按签名时间判断（和规则 10 一样）：签名时间晚于期限的作废（`ErrVoid`）；签名时间在期限内的，晚到也有效，否则一边 Confirmed、另一边 Expired，联系方式只交出一边。Confirmed 之后不再过期，`reveal` 没有截止时间。
 10. `valid_until` 是**接受期限**，按 `accept` 的签名时间判断（不是本地时钟，所以两边判断一致）：签名时间晚于它的 `accept` 作废（`ErrVoid`）；签名时间在期限内的，晚到也有效。过期的提案仍是当前提案、仍在链上，会话不过期，对方可以以它为 `base` 还价（提案方自己不行，见规则 4）。
 
 ### 3.4 ID 与幂等
