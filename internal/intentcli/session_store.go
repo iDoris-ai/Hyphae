@@ -129,11 +129,13 @@ func ListSessions(sk nostr.SecretKey) ([]SessionFile, error) {
 // AppendEvent adds ev, an intent message between sk and the session's peer
 // (either direction), to the session log. plain must be exactly ev's decrypted
 // content and parse as a message for this session's intent, dated at most
-// maxAhead past observedAt. A repeated event ID changes nothing. Rejected
-// events stay stored, except ones that can never apply (the session is over,
-// or the event is past expires_at); the append fails once more than maxPending
-// would be pending at observedAt, or when the log is full and the event does
-// not apply.
+// maxAhead past observedAt. A repeated event ID changes nothing. Events that
+// do not apply stay stored, void ones (ErrVoid) included, except when the
+// session is over or the event is past expires_at (ErrTerminal, ErrExpired);
+// Replay drops void entries. The append fails once more than maxPending would
+// be pending at observedAt, or when the log is full (maxLog) and the event does
+// not apply, so void events from a peer can fill the log but never block an
+// event that applies.
 func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) error {
 	if observedAt <= 0 {
 		return errors.New("intent store: observed_at must be positive")
@@ -212,8 +214,9 @@ func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 // at the moment it stops being too early (created_at - MaxClockSkew), before
 // any later entry and up to now, the caller's clock; so the result depends on
 // now only through which too-early entries have come due. ErrRejected and
-// ErrTooEarly stay pending and are retried after each later success until a
-// pass makes no progress. ErrVoid and any other error are dropped.
+// ErrTooEarly stay pending and are retried after each later success or void
+// verdict (a void proposal voids accepts of it that wait) until a pass makes
+// no progress. ErrVoid and any other error are dropped.
 func Replay(f SessionFile, now int64) (*intent2.Session, []LogEntry, error) {
 	r, err := replay(f, now)
 	if err != nil {
@@ -270,6 +273,9 @@ func replay(f SessionFile, now int64) (replayed, error) {
 			wait = append(wait, replayItem{ent, m, err})
 		default:
 			r.fates[m.Envelope.ID] = err
+			if errors.Is(err, intent2.ErrVoid) { // waiting accepts of a void proposal are void now
+				wait = drain(s, wait, clock, r.fates)
+			}
 		}
 	}
 	wait = comeDue(s, wait, now, r.fates)
@@ -332,6 +338,8 @@ func drain(s *intent2.Session, wait []replayItem, now int64, fates map[string]er
 				kept = append(kept, it)
 			default:
 				fates[it.msg.Envelope.ID] = it.err
+				// A void entry changes no state but may void others that wait on it.
+				progress = progress || errors.Is(it.err, intent2.ErrVoid)
 			}
 		}
 		wait = kept
