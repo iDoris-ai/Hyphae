@@ -1,6 +1,7 @@
 package intentcli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -186,15 +187,16 @@ func preApproved(rec *intent2.Record, f SessionFile, sess *intent2.Session) bool
 // reloadAfterGate re-reads the session after a human gate, since a sync may
 // have logged messages meanwhile, and refuses if anything arrived (even a
 // pending or void one: its text can raise a warning the person never saw) or
-// what the person was shown moved: the current proposal or either view.
-func reloadAfterGate(sk nostr.SecretKey, key intent2.Key, shown *intent2.Session, logN int) (*intent2.Session, error) {
+// what the person was shown moved: the current proposal or either view. Every
+// append lands at the tail, also one that evicts at the log cap.
+func reloadAfterGate(sk nostr.SecretKey, key intent2.Key, shown *intent2.Session, shownLog []LogEntry) (*intent2.Session, error) {
 	f, s, err := loadSessionState(sk, key)
 	if err != nil {
 		return nil, err
 	}
 	id, _, _, _ := s.CurrentProposal()
 	was, _, _, _ := shown.CurrentProposal()
-	if len(f.Log) != logN || id != was || !reflect.DeepEqual(s.View(0), shown.View(0)) || !reflect.DeepEqual(s.View(1), shown.View(1)) {
+	if len(f.Log) != len(shownLog) || len(f.Log) > 0 && !bytes.Equal(f.Log[len(f.Log)-1].Event, shownLog[len(f.Log)-1].Event) || id != was || !reflect.DeepEqual(s.View(0), shown.View(0)) || !reflect.DeepEqual(s.View(1), shown.View(1)) {
 		return nil, userErr(errors.New("the session changed while waiting for the answer; nothing was sent, run the command again"))
 	}
 	return s, nil
