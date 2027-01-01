@@ -52,6 +52,9 @@ func publishCmd() *cli.Command {
 			// signed event (01 §3.4); a changed record needs withdraw + new iid.
 			var card *nostr.Event
 			if prev, err := LoadRecord(e.sk, rec.IID); err == nil && len(prev.Event) > 0 {
+				if prev.Withdrawn > 0 { // re-sending it would bring a withdrawn card back where the tombstone expired
+					return userErr(fmt.Errorf("iid %s was withdrawn; publish it with a new iid", rec.IID))
+				}
 				if !sameRecordJSON(prev.Record, raw) {
 					return userErr(fmt.Errorf("iid %s is already published with a different record; withdraw it and publish with a new iid", rec.IID))
 				}
@@ -69,6 +72,10 @@ func publishCmd() *cli.Command {
 				return err
 			}
 			if card == nil {
+				at := nowFn() // the card's created_at, checked against the tombstone window
+				if rec.ExpiresAt-at <= tombstoneTTL {
+					return userErr(fmt.Errorf("expires_at must be more than %ds away: a shorter card reads as withdrawn", tombstoneTTL))
+				}
 				// Claim the iid before signing: a second publisher (or a different
 				// record under it) is refused here and nothing is signed or sent.
 				if err := ReserveIID(e.sk, raw, nowFn()); err != nil {
@@ -78,7 +85,7 @@ func publishCmd() *cli.Command {
 				if err != nil {
 					return err
 				}
-				if card, err = BuildCard(e.skHex, rec.IID, plain, rec.Category, rec.ExpiresAt, nostr.Timestamp(nowFn())); err != nil {
+				if card, err = BuildCard(e.skHex, rec.IID, plain, rec.Category, rec.ExpiresAt, nostr.Timestamp(at)); err != nil {
 					return userErr(err)
 				}
 				opened, err := OpenCard(card)
@@ -97,6 +104,10 @@ func publishCmd() *cli.Command {
 				if err := SaveRecord(e.sk, raw, rawCard); err != nil {
 					return err
 				}
+			}
+			// Rechecked after the gate: a withdraw may have run while it waited.
+			if now, err := LoadRecord(e.sk, rec.IID); err == nil && now.Withdrawn > 0 {
+				return userErr(fmt.Errorf("iid %s was withdrawn; publish it with a new iid", rec.IID))
 			}
 			ok, err := publishFn(ctx, e.relays, *card)
 			if err != nil {

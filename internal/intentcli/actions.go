@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"fiatjaf.com/nostr"
@@ -92,6 +93,18 @@ func respondCmd() *cli.Command {
 			if author == e.meHex {
 				return userErr(fmt.Errorf("cannot respond to my own intent"))
 			}
+			// NIP-33: a newer card under the same author + d replaces this one;
+			// publish never re-signs a card, so a newer one is a withdrawal
+			// tombstone (01 §3.4). Best effort: the author refuses it too (route).
+			byD := nostr.Filter{Kinds: []nostr.Kind{wireevent.Kind30078}, Authors: []nostr.PubKey{card.PubKey}, Tags: nostr.TagMap{"d": {card.Tags.GetD()}}}
+			later, _ := fetchFn(ctx, e.relays, byD, timeout)
+			for i := range later {
+				if ev := &later[i]; ev.PubKey == card.PubKey && ev.Tags.GetD() == card.Tags.GetD() && newer(ev, card) && int64(ev.CreatedAt) <= nowFn()+social.MaxClockSkew {
+					if _, err := OpenCard(ev); err == nil {
+						return userErr(fmt.Errorf("card %s was replaced by a newer version from its author (withdrawn)", want))
+					}
+				}
+			}
 			if intent.PV != rec.PV {
 				return userErr(fmt.Errorf("card is %s pv %d, record is pv %d", intent.Category, intent.PV, rec.PV))
 			}
@@ -167,9 +180,11 @@ func respondCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			out := map[string]any{"session": sessionName(key), "message": mid, "relays_ok": ok}
+			// Only my side is known: the author may never open a session for it
+			// (its peers limit, a block), yet it counts toward my mandate.peers until it ends.
+			out := map[string]any{"session": sessionName(key), "message": mid, "relays_ok": ok, "author_confirmed": false}
 			common.Emit(e.jsonMode, out, func() {
-				fmt.Printf("responded to %s, session %s, message %s\n", want, sessionName(key), mid)
+				fmt.Printf("responded to %s, session %s, message %s (not yet confirmed by the author)\n", want, sessionName(key), mid)
 			})
 			return nil
 		},
@@ -312,10 +327,8 @@ func withdrawCmd() *cli.Command {
 				}
 				key := intent2.Key{Intent: id, Responder: f.Responder}
 				_, sess, err := loadSessionState(e.sk, key)
-				if err == nil && sess.StateAt(nowFn()) == intent2.Confirmed {
-					err = userErr(errors.New("confirmed by both sides: withdraw no longer applies"))
-				} else if err == nil && sess.StateAt(nowFn()).Terminal() {
-					continue // already over
+				if err == nil && sess.StateAt(nowFn()).Terminal() {
+					continue // already over; a Confirmed deal stands and gets no withdraw, but the card still comes down
 				}
 				if err == nil && sess.Confirmed(f.Side) {
 					err = userErr(errors.New("I confirmed: withdraw is no longer allowed (01 §3.3 rule 6)"))
@@ -334,20 +347,85 @@ func withdrawCmd() *cli.Command {
 					}
 				}
 			}
+			card, cardOK := "", []string{}
+			// Every session of it is over (or there was none, as far as a full
+			// fetch shows): take the card down.
+			if len(failed) == 0 && len(fetchFailed) == 0 {
+				if card, cardOK, err = e.withdrawCard(ctx, want); err != nil {
+					card, cardOK = "", []string{}
+					failed = append(failed, "card: "+err.Error())
+				}
+			}
 			if len(fetchFailed) > 0 {
 				failed = append(failed, fmt.Sprintf("relays %v failed: unsynced responders may have been missed", fetchFailed))
 			}
-			out := map[string]any{"intent": want, "sessions": len(sent), "messages": sent, "failed": failed}
+			out := map[string]any{"intent": want, "sessions": len(sent), "messages": sent, "failed": failed, "card_tombstone": card, "card_relays_ok": cardOK}
+			if card != "" && len(cardOK) < len(e.relays) { // a relay that missed the tombstone still lists the card
+				out["warning"] = fmt.Sprintf("card tombstone reached %d of %d relays; the others may still list the card", len(cardOK), len(e.relays))
+			}
 			if len(failed) > 0 { // the others were still sent
 				return common.NewExitErrorWithData(code,
 					fmt.Errorf("withdraw sent in %d session(s), failed in %d: %v", len(sent), len(failed), failed), out)
 			}
 			common.Emit(e.jsonMode, out, func() {
-				fmt.Printf("withdrew intent %s from %d session(s)\n", want, len(sent))
+				if w, ok := out["warning"]; ok {
+					fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+				}
+				fmt.Printf("withdrew intent %s from %d session(s); card tombstone %s on %v\n", want, len(sent), orDash(card), cardOK)
 			})
 			return nil
 		},
 	}
+}
+
+// tombstoneTTL: a card that expires this soon after its created_at is a
+// withdrawal tombstone (01 §3.4); publish refuses real cards that short.
+const tombstoneTTL = 60
+
+// withdrawCard republishes my card under the same d tag (NIP-33) as a
+// tombstone (01 §3.4): the same body, dated after the old card, with
+// expires_at tombstoneTTL later, which readers treat as withdrawn (the margin
+// lets a slow publish still arrive unexpired). okRelays may be a subset.
+func (e *env) withdrawCard(ctx context.Context, intentID string) (string, []string, error) {
+	iid, err := LookupIID(e.sk, intentID)
+	if err != nil {
+		return "", nil, err
+	}
+	rf, err := LoadRecord(e.sk, iid)
+	if err != nil {
+		return "", nil, err
+	}
+	var old nostr.Event
+	var body map[string]any
+	if err := json.Unmarshal(rf.Event, &old); err != nil {
+		return "", nil, err
+	}
+	dec := json.NewDecoder(strings.NewReader(old.Content))
+	dec.UseNumber()
+	if err := dec.Decode(&body); err != nil {
+		return "", nil, err
+	}
+	at := max(nowFn(), int64(old.CreatedAt)+1)
+	body["expires_at"] = at + tombstoneTTL
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", nil, err
+	}
+	category, _ := body["category"].(string)
+	ev, err := BuildCard(e.skHex, iid, raw, category, at+tombstoneTTL, nostr.Timestamp(at))
+	if err != nil {
+		return "", nil, err
+	}
+	// Marked before it goes out: from here on no new session opens for it
+	// (route) and publish never re-sends the old card, even if this send fails.
+	if err := MarkWithdrawn(e.sk, iid, nowFn()); err != nil {
+		return "", nil, err
+	}
+	ok, err := publishFn(ctx, e.relays, *ev)
+	if err != nil {
+		return "", nil, netErr(fmt.Errorf("%w (withdrawn here already; run withdraw again to send the tombstone)", err))
+	}
+	return ev.ID.Hex(), ok, nil
 }
 
 // maxRecordFile bounds a --file record read.

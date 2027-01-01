@@ -58,13 +58,17 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		// Each side's iid names a local record: the author's published one, or
 		// the responder's own, whose fields it may disclose. A reservation is
 		// not one yet.
-		if rec, ok := st.Records[f.IID]; !ok || rec.Reserved > 0 {
+		rec, ok := st.Records[f.IID]
+		if !ok || rec.Reserved > 0 {
 			return errors.New("intent store: session iid has no local record")
 		}
 		old, ok := st.Sessions[sessionName(key)]
+		if !ok && f.Side == 0 && rec.Withdrawn > 0 { // rechecked under the lock: a withdraw may have run since route
+			return errors.New("intent store: the intent was withdrawn")
+		}
 		peers := 0
 		for _, other := range st.Sessions {
-			if other.IID == f.IID && other.Side == f.Side {
+			if limit > 0 && !ok && other.IID == f.IID && other.Side == f.Side && liveSession(st, other) {
 				peers++
 			}
 		}
@@ -90,6 +94,24 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		st.Sessions[sessionName(key)] = f
 		return nil
 	})
+}
+
+// liveSession: mandate.peers counts concurrent sessions (01 §4.6), so a
+// session stops counting once Declined, Withdrawn, Expired, or Confirmed with
+// my reveal sent (or nothing of mine to reveal). One that does not replay counts.
+func liveSession(st *identityState, f SessionFile) bool {
+	s, err := Replay(f, nowFn())
+	if err != nil {
+		return true
+	}
+	switch s.StateAt(nowFn()) {
+	case intent2.Declined, intent2.Withdrawn, intent2.Expired:
+		return false
+	case intent2.Confirmed:
+		rec, err := intent2.ParseRecord(st.Records[f.IID].Record)
+		return err != nil || !f.RevealedSent && s.Revealed(f.Side) == nil && len(confirmedRevealFields(rec)) > 0
+	}
+	return true
 }
 
 // LoadSession reads the session named by key.

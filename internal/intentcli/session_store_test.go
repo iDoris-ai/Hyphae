@@ -480,6 +480,9 @@ func TestCreateSessionPeerLimit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	alice := nostr.Generate()
 	now := nostr.Timestamp(1_700_000_000)
+	oldNow := nowFn // only live sessions count, so the clock must be inside the card's life
+	nowFn = func() int64 { return int64(now) }
+	t.Cleanup(func() { nowFn = oldNow })
 	iid := strings.Repeat("ab", 16)
 	raw, _ := json.Marshal(savedCard(t, alice, iid, now, int64(now)+3600))
 	mk := func(peer nostr.SecretKey) SessionFile {
@@ -667,5 +670,33 @@ func TestReloadAfterGateSeesEviction(t *testing.T) {
 	}
 	if _, err := reloadAfterGate(alice, key, shown, f.Log); err == nil || !strings.Contains(err.Error(), "session changed") {
 		t.Fatalf("eviction between load and reload not seen: %v", err)
+	}
+}
+
+// TestCreateSessionRefusesWithdrawn: the store rechecks the withdrawal under
+// its lock, so a withdraw that ran after route's check still wins; a session
+// that already exists keeps working.
+func TestCreateSessionRefusesWithdrawn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	alice := nostr.Generate()
+	now := nostr.Timestamp(1_700_000_000)
+	iid := strings.Repeat("ab", 16)
+	raw, _ := json.Marshal(savedCard(t, alice, iid, now, int64(now)+3600))
+	mk := func(peer nostr.SecretKey) SessionFile {
+		return SessionFile{Intent: raw, IntentObservedAt: int64(now), Side: 0,
+			Peer: peer.Public().Hex(), Responder: peer.Public().Hex(), IID: iid}
+	}
+	bob, carol := nostr.Generate(), nostr.Generate()
+	if err := CreateSession(alice, mk(bob), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkWithdrawn(alice, iid, int64(now+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateSession(alice, mk(carol), 0); err == nil || !strings.Contains(err.Error(), "withdrawn") {
+		t.Fatalf("new session on a withdrawn intent: %v", err)
+	}
+	if err := SaveSession(alice, mk(bob)); err != nil {
+		t.Fatalf("existing session after withdraw: %v", err)
 	}
 }
