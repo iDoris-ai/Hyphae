@@ -597,3 +597,75 @@ func TestAppendAnyOrderConverges(t *testing.T) {
 		}
 	}
 }
+
+// TestReplayKeepsOwnMessagesWhenClockStepsBack: my own signed message stays in
+// the fold when my clock later reads earlier than it (#455 B1), on either
+// side; a peer message dated after my latest one still waits.
+func TestReplayKeepsOwnMessagesWhenClockStepsBack(t *testing.T) {
+	alice, bob, card, key, now := sessionFixture(t)
+	id := card.ID.Hex()
+	withdraw := `{"v":2,"type":"withdraw","intent":"` + id + `"}`
+	at := now + 1000
+	if err := AppendEvent(alice, key, mustMessage(t, alice, bob.Public(), withdraw, at), []byte(withdraw), int64(at)); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := LoadSession(alice, key)
+	for _, clock := range []int64{int64(at), int64(at) - social.MaxClockSkew - 1, int64(now)} {
+		if s, err := Replay(f, clock); err != nil || s.State() != intent2.Withdrawn {
+			t.Fatalf("side 0, clock %d: state %v (%v), want Withdrawn", clock, s.State(), err)
+		}
+	}
+
+	// Side 1: bob responds at T; a peer withdraw just after T is not yet due.
+	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
+	entry := func(ev nostr.Event, body string) LogEntry {
+		raw, _ := json.Marshal(ev)
+		return LogEntry{Event: raw, Plain: json.RawMessage(body), ObservedAt: int64(now)}
+	}
+	side1 := SessionFile{Intent: f.Intent, IntentObservedAt: int64(now), Side: 1,
+		Peer: alice.Public().Hex(), Responder: bob.Public().Hex(), IID: f.IID,
+		Log: []LogEntry{entry(mustMessage(t, bob, alice.Public(), resp, at), resp)}}
+	back := int64(now)
+	if s, err := Replay(side1, back); err != nil || s.State() != intent2.Responded {
+		t.Fatalf("side 1: state %v (%v), want Responded", s.State(), err)
+	}
+	side1.Log = append(side1.Log, entry(mustMessage(t, alice, bob.Public(), withdraw, at+1), withdraw))
+	if s, _ := Replay(side1, back); s.State() != intent2.Responded {
+		t.Fatalf("side 1: peer withdraw dated after my respond applied early: %v", s.State())
+	}
+	if s, _ := Replay(side1, int64(at)+1); s.State() != intent2.Withdrawn {
+		t.Fatalf("side 1: peer withdraw not applied once due: %v", s.State())
+	}
+}
+
+// TestReloadAfterGateSeesEviction: a full log that swaps one entry for
+// another keeps its length and may keep the fold, so the gate's recheck must
+// still see that the log changed (#455 N4).
+func TestReloadAfterGateSeesEviction(t *testing.T) {
+	alice, bob, card, key, now := sessionFixture(t)
+	defer func(n int) { maxLog = n }(maxLog)
+	maxLog = 1
+	defer func(f func() int64) { nowFn = f }(nowFn)
+	nowFn = func() int64 { return int64(now + 10) }
+	resp := `{"v":2,"type":"respond","intent":"` + card.ID.Hex() + `","fields":{"split":"aa"},"via":"agent"}`
+	if err := AppendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+3), []byte(resp), int64(now+3)); err != nil {
+		t.Fatal(err)
+	}
+	f, shown, err := loadSessionState(alice, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloadAfterGate(alice, key, shown, f.Log); err != nil {
+		t.Fatalf("unchanged session refused: %v", err)
+	}
+	added, evicted, err := appendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+2), []byte(resp), int64(now+4))
+	if err != nil || !added || !evicted {
+		t.Fatalf("evicting append: added=%v evicted=%v err=%v", added, evicted, err)
+	}
+	if g, s, _ := loadSessionState(alice, key); len(g.Log) != len(f.Log) || s.State() != shown.State() {
+		t.Fatalf("fixture: log %d state %v, want same length and state", len(g.Log), s.State())
+	}
+	if _, err := reloadAfterGate(alice, key, shown, f.Log); err == nil || !strings.Contains(err.Error(), "session changed") {
+		t.Fatalf("eviction between load and reload not seen: %v", err)
+	}
+}

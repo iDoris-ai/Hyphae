@@ -133,25 +133,33 @@ func ListSessions(sk nostr.SecretKey) ([]SessionFile, error) {
 // full log the canonically last event is dropped, and if that is ev the
 // append fails (see maxLog).
 func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) error {
+	_, _, err := appendEvent(sk, key, ev, plain, observedAt)
+	return err
+}
+
+// appendEvent is AppendEvent. added reports that ev is new to the log;
+// evicted that a full log dropped another entry to keep it, so the log no
+// longer holds every message seen.
+func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) (added, evicted bool, err error) {
 	if observedAt <= 0 {
-		return errors.New("intent store: observed_at must be positive")
+		return false, false, errors.New("intent store: observed_at must be positive")
 	}
 	if err := signedIntent(&ev, wireevent.ClassIntentMsg); err != nil {
-		return err
+		return false, false, err
 	}
 	if len(plain) == 0 || len(plain) > social.MaxContentBytes {
-		return errors.New("intent store: plain body is empty or too large")
+		return false, false, errors.New("intent store: plain body is empty or too large")
 	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	ent := LogEntry{Event: raw, Plain: append(json.RawMessage(nil), plain...), ObservedAt: observedAt}
 	if msg, err := storedMessage(ent); err != nil || msg.Ref != key.Intent {
-		return errors.New("intent store: plain body is not a message for this intent")
+		return false, false, errors.New("intent store: plain body is not a message for this intent")
 	}
 	me := sk.Public().Hex()
-	return update(sk, func(st *identityState) error {
+	err = update(sk, func(st *identityState) error {
 		f, ok := st.Sessions[sessionName(key)]
 		if !ok {
 			return os.ErrNotExist
@@ -195,10 +203,16 @@ func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 				return errors.New("intent store: session log is full")
 			}
 			f.Log = slices.Delete(f.Log, last, last+1)
+			evicted = true
 		}
 		st.Sessions[sessionName(key)] = f
+		added = true
 		return nil
 	})
+	if err != nil {
+		return false, false, err
+	}
+	return added, evicted, nil
 }
 
 // Replay rebuilds the session: intent2.Fold over every logged message, in
@@ -220,14 +234,26 @@ func Replay(f SessionFile, now int64) (*intent2.Session, error) {
 	if f.IntentObservedAt <= 0 {
 		return nil, errors.New("intent store: missing intent observed_at")
 	}
+	me := f.Responder
+	if f.Side == 0 {
+		me = env.Author
+	}
+	// Not before intent_observed_at: the card was checked then, when stored.
+	// Fold must also keep every message I signed (reveal safety), also when my
+	// clock has stepped back since: a message counts from created_at -
+	// MaxClockSkew, so the clock is floored there and no further, and a peer
+	// message dated after my latest one still waits.
+	clock := max(now, f.IntentObservedAt)
 	var msgs []intent2.Message
 	for _, ent := range f.Log {
 		if m, err := storedMessage(ent); err == nil {
 			msgs = append(msgs, m)
+			if m.Envelope.Author == me {
+				clock = max(clock, m.Envelope.CreatedAt-social.MaxClockSkew)
+			}
 		}
 	}
-	// Not before intent_observed_at: the card was checked then, when stored.
-	return intent2.Fold(msg, who, msgs, max(now, f.IntentObservedAt))
+	return intent2.Fold(msg, who, msgs, clock)
 }
 
 type entryKey struct {
