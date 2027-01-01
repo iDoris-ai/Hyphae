@@ -46,9 +46,73 @@ func TestConsecutiveProposalRejected(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	p1 := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
-	h.bad(pkA, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrVoid) // same side twice in a row: never
+	// A twice in a row: "not yet", B's counter of p1 may still make it a crossing A wins.
+	h.bad(pkA, t0+10, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), ErrRejected)
 	p2 := h.ok(pkB, proposeCounter(p1.Envelope.ID, `"set":{"price":2}`), Proposing)
+	// B twice in a row can never apply: it would lose any crossing.
 	h.bad(pkB, t0+10, proposeCounter(p2.Envelope.ID, `"set":{"price":3}`), ErrVoid)
+}
+
+// #453 F1: A's counter X of its own proposal P and B's counter Y of P end on
+// X in every delivery order (P,X,Y: X waits, then wins the crossing once Y
+// applies; P,Y,X: X wins the crossing at once), retrying "not yet" messages
+// after each success as Replay does.
+func TestSameSideCounterConvergesBothOrders(t *testing.T) {
+	respondM := parseMsg(t, 2, pkB, t0+1, respond())
+	pm := parseMsg(t, 3, pkA, t0+2, proposeTerms(`{"price":1}`))
+	x := parseMsg(t, 4, pkA, t0+3, proposeCounter(id(3), `"set":{"price":2}`))
+	y := parseMsg(t, 5, pkB, t0+3, proposeCounter(id(3), `"set":{"price":3}`))
+	permute([]Message{respondM, pm, x, y}, func(order []Message) {
+		s := newSession(t)
+		var wait []Message
+		for _, m := range order {
+			wait = append(wait, m)
+			for progress := true; progress; {
+				progress = false
+				kept := wait[:0]
+				for _, w := range wait {
+					err := s.Apply(w, t0+10)
+					switch {
+					case err == nil:
+						progress = true
+					case errors.Is(err, ErrRejected):
+						kept = append(kept, w)
+					case w.Envelope.ID != id(5) || !errors.Is(err, ErrVoid):
+						t.Fatalf("order %v: %s: %v", ids(order), w.Envelope.ID[62:], err)
+					}
+				}
+				wait = kept
+			}
+		}
+		got, terms, by, _ := s.CurrentProposal()
+		if len(wait) != 0 || got != id(4) || by != 0 || !EqualValue(terms["price"], int64(2)) || s.propCount != [2]int{2, 0} {
+			t.Fatalf("order %v: current %s by %d %v counts %v pending %d", ids(order), got[62:], by, terms, s.propCount, len(wait))
+		}
+	})
+}
+
+// #453 N1: B's second opening proposal L is void whether it arrives right
+// after A's P (a losing crossing) or after B's counter Y of P (full terms
+// once the chain moved on).
+func TestStaleOpeningVoidBothOrders(t *testing.T) {
+	h := newHarness(t)
+	h.ok(pkB, respond(), Responded)
+	p := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
+	h.bad(pkB, t0+10, proposeTerms(`{"price":9}`), ErrVoid)
+	h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), Proposing)
+	h.bad(pkB, t0+10, proposeTerms(`{"price":9}`), ErrVoid)
+	h.bad(pkA, t0+10, proposeTerms(`{"price":9}`), ErrVoid)
+}
+
+// A full-terms proposal past the opening is void even while its sender's
+// accept stands (rule 4 would otherwise hold it as "not yet").
+func TestStaleOpeningVoidWhileAccepted(t *testing.T) {
+	h := newHarness(t)
+	h.ok(pkB, respond(), Responded)
+	p := h.ok(pkA, proposeTerms(`{"price":1}`), Proposing)
+	y := h.ok(pkB, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), Proposing)
+	h.ok(pkB, acceptMsg(`,"proposal":`+q(y.Envelope.ID)), Proposing)
+	h.bad(pkB, t0+10, proposeTerms(`{"price":9}`), ErrVoid)
 }
 
 func TestProposalCap(t *testing.T) {
@@ -292,7 +356,8 @@ func TestValidUntilIsAcceptDeadline(t *testing.T) {
 	h.bad(pkB, t0+200, acceptNoProp, ErrVoid)
 	// The proposer may not counter itself, even after the lapse (a crossing
 	// could still void its proposal); the other side may counter it.
-	h.bad(pkA, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), ErrVoid)
+	// "Not yet" for A: B's counter of the same base would make it a crossing A wins.
+	h.bad(pkA, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`), ErrRejected)
 	m := h.msg(pkB, t0+101, proposeCounter(p.Envelope.ID, `"set":{"price":2}`))
 	if err := h.s.Apply(m, t0+101); err != nil {
 		t.Fatalf("counter of a lapsed proposal: %v", err)
