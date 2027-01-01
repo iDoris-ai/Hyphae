@@ -146,6 +146,17 @@ func Emit(jsonMode bool, data any, humanFn func()) {
 // since it may echo back invalid user input verbatim (e.g. a mistyped nsec
 // passed where an npub was expected).
 func EmitError(jsonMode bool, err error) int {
+	r := ErrorResult(err)
+	if !jsonMode {
+		fmt.Fprintf(os.Stderr, "Error: %s\n", r.Message)
+	} else {
+		writeResult(os.Stderr, r)
+	}
+	return exitCodeFor(r.Error)
+}
+
+// ErrorResult is the --json error envelope for err (message redacted).
+func ErrorResult(err error) Result {
 	code := ErrCodeOther
 	var data any
 	var exitErr *ExitError
@@ -155,15 +166,7 @@ func EmitError(jsonMode bool, err error) int {
 	} else {
 		code = classifyUnwrappedError(err)
 	}
-
-	message := redactSecrets(err.Error())
-
-	if !jsonMode {
-		fmt.Fprintf(os.Stderr, "Error: %s\n", message)
-	} else {
-		writeResult(os.Stderr, Result{OK: false, Error: code, Message: message, Data: data})
-	}
-	return exitCodeFor(code)
+	return Result{Error: code, Message: redactSecrets(err.Error()), Data: data}
 }
 
 // classifyUnwrappedError gives plain (non-ExitError) errors a best-effort

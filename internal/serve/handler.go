@@ -1,0 +1,269 @@
+package serve
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"mime"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/pkg/types"
+	"github.com/urfave/cli/v3"
+)
+
+const maxBodyBytes = 1 << 20
+
+type healthBody struct {
+	Service         string   `json:"service"`
+	ContractVersion string   `json:"contract_version"`
+	BinaryVersion   string   `json:"binary_version"`
+	Ready           bool     `json:"ready"`
+	Locked          bool     `json:"locked"`
+	Identity        *string  `json:"identity"`
+	Relays          []string `json:"relays"`
+}
+
+type handler struct {
+	hosts   [2]string
+	secret  [sha256.Size]byte
+	hasAuth bool
+	health  healthBody
+	vault   *vault
+	mux     *http.ServeMux
+	root    *cli.Command // for GET /v1/contract; set by run
+}
+
+// newHandler serves GET /health without auth; with a secret, every other
+// path needs "Authorization: Bearer <secret>". All requests must carry a
+// loopback Host header for this port (DNS-rebinding guard).
+func newHandler(port int, secret, version string, v *vault) *handler {
+	p := strconv.Itoa(port)
+	h := &handler{
+		hosts:   [2]string{"127.0.0.1:" + p, "localhost:" + p},
+		hasAuth: secret != "",
+		vault:   v,
+		health: healthBody{
+			Service: "hyphae", ContractVersion: HTTPContractVersion, BinaryVersion: version,
+			Ready: true, Locked: true, Relays: []string{},
+		},
+	}
+	if h.hasAuth {
+		h.secret = sha256.Sum256([]byte(secret))
+	}
+	h.mux = newMux(h.routes())
+	return h
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > maxBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, common.ErrCodeUser, "request body too large")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	// Only origin-form targets: for absolute-form, net/http takes r.Host from
+	// the request line instead of the Host header.
+	host := strings.ToLower(r.Host)
+	if !strings.HasPrefix(r.RequestURI, "/") || (host != h.hosts[0] && host != h.hosts[1]) {
+		writeError(w, http.StatusMisdirectedRequest, common.ErrCodeUser, "Host header must be 127.0.0.1 or localhost with this port")
+		return
+	}
+	if r.URL.Path == "/health" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeError(w, http.StatusMethodNotAllowed, common.ErrCodeUser, "method not allowed")
+			return
+		}
+		body := h.health
+		st := h.vault.status.Load()
+		body.Locked, body.Identity = st.locked, st.identity
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+	if h.hasAuth && !h.authorized(r) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, common.ErrCodeAuth, "missing or invalid bearer token")
+		return
+	}
+	if _, pattern := h.mux.Handler(r); pattern == "" {
+		writeError(w, http.StatusNotFound, common.ErrCodeUser, "not found")
+		return
+	}
+	h.mux.ServeHTTP(w, r)
+}
+
+// decodeJSON reads one JSON value, no unknown fields; else answers 415/413/400.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	// A JSON content type forces a CORS preflight, so a web page cannot
+	// post guesses when serve runs without a launch secret.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, common.ErrCodeUser, "Content-Type must be application/json")
+		return false
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(dst)
+	if err == nil {
+		if err = dec.Decode(&struct{}{}); err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("trailing data")
+		}
+	}
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		writeError(w, http.StatusRequestEntityTooLarge, common.ErrCodeUser, "request body too large")
+	case err != nil:
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "body must be one JSON object with only the documented fields")
+	}
+	return err == nil
+}
+
+// unlock handles POST /v1/unlock {"password":"..."}.
+func (h *handler) unlock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Password == "" || len(body.Password) > maxPasswordLen {
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "password must be 1 to 1024 bytes")
+		return
+	}
+	if status, code, msg := h.vault.unlock(body.Password); status != http.StatusOK {
+		writeError(w, status, code, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, common.Result{OK: true, Data: map[string]string{"stored": "keychain"}})
+}
+
+// authorized compares SHA-256 digests in constant time, so neither the
+// content nor the length of the secret leaks through timing.
+func (h *handler) authorized(r *http.Request) bool {
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return false
+	}
+	got := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(got[:], h.secret[:]) == 1
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, common.Result{OK: false, Error: code, Message: message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// routes maps /v1 paths to handlers by method; each answers like the CLI --json.
+func (h *handler) routes() map[string]map[string]http.HandlerFunc {
+	return map[string]map[string]http.HandlerFunc{
+		"/v1/contract":           {"GET": h.contract},
+		"/v1/relays":             {"GET": h.relayList, "PUT": h.relaySet},
+		"/v1/relays/info":        {"GET": h.relayInfo},
+		"/v1/unlock":             {"POST": h.unlock},
+		"/v1/identities":         {"GET": h.identityList, "POST": h.identityCreate},
+		"/v1/identities/default": {"POST": h.identityUse},
+		"/v1/contacts":           {"GET": h.contactList, "POST": h.contactAdd},
+		"/v1/contacts/{name}":    {"PATCH": h.contactRename, "DELETE": h.contactRemove},
+	}
+}
+
+func newMux(routes map[string]map[string]http.HandlerFunc) *http.ServeMux {
+	mux := http.NewServeMux()
+	for path, methods := range routes {
+		allow := strings.Join(slices.Sorted(maps.Keys(methods)), ", ")
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if fn := methods[r.Method]; fn != nil {
+				fn(w, r)
+				return
+			}
+			w.Header().Set("Allow", allow)
+			writeError(w, http.StatusMethodNotAllowed, common.ErrCodeUser, "method not allowed")
+		})
+	}
+	return mux
+}
+
+// statusFor maps a CLI error code to its HTTP status; unlisted codes are 500.
+var statusFor = map[string]int{
+	common.ErrCodeUser: 400, common.ErrCodeInvalidKey: 400, common.ErrCodeInvalidTag: 400,
+	common.ErrCodeNicknameExists: 409, common.ErrCodeNpubExists: 409, common.ErrCodeWriteConflict: 409,
+	common.ErrCodeAuth: 401, common.ErrCodeBadBackupPassword: 401, common.ErrCodeKeystoreLocked: 423,
+	common.ErrCodePeerBlocked: 403, common.ErrCodeStrangerMessageLimit: 429, common.ErrCodeStrangerDailyLimit: 429, common.ErrCodeNetwork: 502,
+}
+
+// reply(w)(data, err) writes data or err in the CLI's --json envelope.
+func reply(w http.ResponseWriter) func(any, error) {
+	return func(data any, err error) {
+		if err == nil {
+			writeJSON(w, http.StatusOK, common.Result{OK: true, Data: data})
+			return
+		}
+		res := common.ErrorResult(err)
+		writeJSON(w, cmp.Or(statusFor[res.Error], http.StatusInternalServerError), res)
+	}
+}
+
+// nicknameBody decodes dst and requires a non-empty nickname, like the CLI.
+func nicknameBody(w http.ResponseWriter, r *http.Request, dst any, nickname *string) bool {
+	if !decodeJSON(w, r, dst) {
+		return false
+	}
+	if *nickname == "" {
+		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "nickname is required")
+		return false
+	}
+	return true
+}
+
+// identityList reads the keystore from disk like the CLI; it needs no unlock.
+func (h *handler) identityList(w http.ResponseWriter, r *http.Request) {
+	ks, err := identity.LoadKeyStore()
+	if err != nil {
+		reply(w)(nil, fmt.Errorf("failed to load keystore: %w", err))
+		return
+	}
+	reply(w)(identity.IdentityViews(ks), nil)
+}
+
+func (h *handler) identityCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Nickname string `json:"nickname"`
+		Default  bool   `json:"default"`
+	}
+	if !nicknameBody(w, r, &body, &body.Nickname) {
+		return
+	}
+	h.vault.withUnlocked(w, func(ks *types.KeyStore, password string) {
+		reply(w)(identity.CreateIdentityView(ks, body.Nickname, password, body.Default))
+	})
+}
+
+func (h *handler) identityUse(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Nickname string `json:"nickname"`
+	}
+	if !nicknameBody(w, r, &body, &body.Nickname) {
+		return
+	}
+	h.vault.withDisk(w, func(ks *types.KeyStore) { // needs no secret key, like the CLI
+		reply(w)(identity.UseIdentityData(ks, body.Nickname))
+	})
+}

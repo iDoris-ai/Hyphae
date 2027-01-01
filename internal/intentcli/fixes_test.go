@@ -476,3 +476,64 @@ func TestRespondRefusesAnotherRecordsSessionAndBadInputs(t *testing.T) {
 	_, err = runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method")...)
 	require.ErrorContains(t, err, "was opened with record "+strings.Repeat("cc", 16))
 }
+
+// TestSyncEvictionBlocksPreApprovedConfirm: a full log that drops a message
+// seen in this sync leaves the sync incomplete, so no pre-approved confirm
+// goes out, and the new message is still reported (#455 N1, N2).
+func TestSyncEvictionBlocksPreApprovedConfirm(t *testing.T) {
+	w := setupWorld(t, "accept")
+	now := time.Now().Unix()
+	dir := t.TempDir()
+	af, bf := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	require.NoError(t, os.WriteFile(af, []byte(fmt.Sprintf(dateRecord, strings.Repeat("a1", 16), w.aliceHex, now-100, now+86400, "m")), 0600))
+	require.NoError(t, os.WriteFile(bf, []byte(fmt.Sprintf(dateRecord, strings.Repeat("b1", 16), w.bobHex, now-100, now+86400, "f")), 0600))
+	gateLines = []string{"yes"}
+	pub, err := runIntent(t, addRelay("publish", "--as", "alice", "--file", af)...)
+	require.NoError(t, err)
+	intentID := pub["intent"].(string)
+	resp, err := runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", bf, "--fields", "gender,age_band", "--ask", "gender,age_band")...)
+	require.NoError(t, err)
+	session := resp["session"].(string)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("disclose", session, "--as", "alice", "--fields", "gender,age_band")...)
+	require.NoError(t, err)
+	_, err = runIntent(t, addRelay("sync", "--as", "bob")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	_, err = runIntent(t, addRelay("accept", session, "--as", "bob")...)
+	require.NoError(t, err)
+	// Bob repeats his accept twice later; a repeat changes nothing in the fold.
+	key := intent2.Key{Intent: intentID, Responder: w.bobHex}
+	accept := fmt.Sprintf(`{"v":2,"type":"accept","intent":%q}`, intentID)
+	repeat := func(at int64) {
+		ev, err := BuildMessage(w.bob.Hex(), w.alice.Public(), []byte(accept), nostr.Timestamp(at))
+		require.NoError(t, err)
+		_, err = memPublish(context.Background(), []string{relayArg}, *ev)
+		require.NoError(t, err)
+	}
+	repeat(now + 20)
+	_, err = runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	gateLines = []string{"yes"}
+	_, err = runIntent(t, addRelay("accept", session, "--as", "alice")...)
+	require.NoError(t, err)
+	f, err := LoadSession(w.alice, key)
+	require.NoError(t, err)
+	n := 0
+	for _, ent := range f.Log {
+		if canon(ent).Author == w.bobHex {
+			n++
+		}
+	}
+	defer func(m int) { maxLog = m }(maxLog)
+	maxLog = n // bob is at the cap: an earlier repeat evicts the later one
+	repeat(now + 10)
+	out, err := runIntent(t, addRelay("sync", "--as", "alice")...)
+	require.NoError(t, err)
+	require.Empty(t, out["confirmed"], "a dropped message may be a decline: no automatic confirm")
+	require.Contains(t, fmt.Sprint(out["sessions"]), "accept", "the swapped-in message is reported")
+	_, s, err := loadSessionState(w.alice, key)
+	require.NoError(t, err)
+	require.Equal(t, intent2.Matched, s.State(), "the fold itself did not change")
+}
