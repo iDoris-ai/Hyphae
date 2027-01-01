@@ -41,7 +41,7 @@ func TestRevealOncePerSide(t *testing.T) {
 	h := newHarness(t)
 	h.confirmed()
 	h.ok(pkA, reveal, Confirmed)
-	h.bad(pkA, t0+10, ref("reveal", `,"fields":{"contact":"other"}`), ErrRejected)
+	h.bad(pkA, t0+10, ref("reveal", `,"fields":{"contact":"other"}`), ErrVoid)
 	if got := h.s.Revealed(0)["contact"]; got != "wx" {
 		t.Fatalf("second reveal overwrote the first: %v", got)
 	}
@@ -53,7 +53,7 @@ func TestConfirmOncePerSide(t *testing.T) {
 	h.ok(pkB, acceptNoProp, Responded)
 	h.ok(pkA, acceptNoProp, Matched)
 	h.ok(pkA, confirmNoProp, Matched)
-	h.bad(pkA, t0+10, confirmNoProp, ErrRejected)
+	h.bad(pkA, t0+10, confirmNoProp, ErrVoid)
 }
 
 // Grok pre-review: a disclose crossing the other side's accept applies in
@@ -101,7 +101,7 @@ func TestConfirmedSideCannotBackOut(t *testing.T) {
 	h.ok(pkB, acceptNoProp, Responded)
 	h.ok(pkA, acceptNoProp, Matched)
 	h.ok(pkA, confirmNoProp, Matched)
-	h.bad(pkA, t0+10, declineMsg(`,"code":"human"`), ErrRejected)
+	h.bad(pkA, t0+10, declineMsg(`,"code":"human"`), ErrVoid)
 	h.ok(pkB, declineMsg(`,"code":"human"`), Declined)
 }
 

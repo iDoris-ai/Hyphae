@@ -39,11 +39,51 @@ var (
 	ErrExpired     = errors.New("intent2: message is after expires_at")
 	ErrNotParty    = errors.New("intent2: author is not a party to this session")
 	ErrWrongIntent = errors.New("intent2: message does not reference this intent")
-	ErrRejected    = errors.New("intent2: message not allowed now") // may apply after other messages arrive
 	ErrTooEarly    = errors.New("intent2: message is dated in the future")
-	// ErrVoid is final on every replica: never offer the message again. A
-	// proposal lost a crossing tie-break (01 §3.3 rule 1), or an accept points
-	// at a void proposal or was signed after valid_until (rule 10).
+	// ErrRejected means "not yet": the message may apply once missing ones
+	// arrive, so offer it again. Only these wait: anything before respond
+	// (Open), a disclose whose round is ahead (own round skipped, or the peer
+	// behind), a propose whose base is not yet known or the crossing base
+	// terms are missing, A's counter of its own current proposal (B's counter
+	// of the same base would turn it into a crossing A wins), an accept of an
+	// unknown proposal, a confirm before Matched, a reveal before Confirmed.
+	// (A propose on an older chain link is "not yet" too, though in practice
+	// it never applies.)
+	ErrRejected = errors.New("intent2: message not allowed now")
+	// ErrVoid is final: never offer the message again; the session does not
+	// change. Void: a crossing loser (01 §3.3 rule 1); an accept of a void or
+	// superseded proposal, or signed after valid_until (rule 10); a message
+	// over the cap (§3.5); a second respond, or one from A; a disclose of a
+	// round already used; a respond or disclose with a field or ask key the
+	// dictionary refuses; a propose in Matched, while the proposer's accept
+	// of the current proposal stands (rule 4), by B twice in a row, over the
+	// cap, with terms the dictionary refuses, or with full terms once the
+	// chain moved past its opening proposal; a second accept of the
+	// current proposal; a confirm in Matched of another proposal, a second
+	// one, or signed after the Matched deadline (rule 9); a second reveal; a
+	// decline or withdraw by a side that confirmed; a withdraw by B.
+	//
+	// Messages an honest sender sends (it applies each of its own messages
+	// locally before sending) get the same verdict on every replica whatever
+	// the arrival order. A buggy or dishonest sender can make the verdict
+	// depend on arrival order; arrival order, not a canonical order, decides
+	// these until the fold of 28/35:
+	//   - Two messages one side sent without seeing each other: duplicate
+	//     respond, disclose of the same round, accept, confirm or reveal, or
+	//     two proposals by one side on the same base. The first to arrive
+	//     applies and the other is void, so replicas can keep different ones.
+	//   - The cap counts messages in the order they applied, so which one
+	//     ends up over 16 depends on arrival order. Honest play stays near 11
+	//     per side and never reaches it.
+	//   - Rule 4: a side's counter of P is void if that side's own accept of
+	//     P arrived first, and applies (voiding the accept) otherwise.
+	//   - Same state, different error: a proposal that can never apply may be
+	//     ErrVoid on one replica and stay ErrRejected on another (B's second
+	//     counter of A's P is a losing crossing right after B's first counter
+	//     Y, but a propose on an older link once A countered Y; likewise B's
+	//     counter Z of Y when A's same-side counter X of P is still waiting,
+	//     versus after X won the crossing). Neither replica applies it.
+	// ErrExpired is outside this: it depends on the local clock.
 	ErrVoid = errors.New("intent2: message is void")
 )
 
@@ -78,6 +118,7 @@ type Session struct {
 	applied       map[string]bool
 	void          map[string]bool // final rejections: crossing losers and superseded accepts
 	props         map[string]bool // every proposal ever current
+	sc            *Scenario       // the card's dictionary; nil for an unknown category/pv
 	card          map[string]any  // the card's offer as published
 }
 
@@ -95,13 +136,14 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 	case responder == e.Author:
 		return nil, fmt.Errorf("%w: author cannot respond to their own intent", ErrNotParty)
 	}
+	sc, _ := Lookup(b.Category, b.PV) // nil: an unknown scenario, values unchecked
 	offer := cloneFields(b.Offer)
 	if offer == nil {
 		offer = map[string]any{}
 	}
 	return &Session{
 		key: Key{e.ID, responder}, author: e.Author, expires: b.ExpiresAt,
-		card:   cloneFields(offer),
+		sc: sc, card: cloneFields(offer),
 		propBy: -1, applied: map[string]bool{e.ID: true}, void: map[string]bool{}, props: map[string]bool{},
 		view:    [2]map[string]any{offer, {}},
 		changed: [2]map[string]bool{{}, {}},
@@ -238,14 +280,16 @@ func (s *Session) Apply(m Message, now int64) error {
 	// closing messages decline, withdraw and reveal: a side that used its 16
 	// must still be able to stop, or hand over contact after Confirmed (01 §3.5).
 	if !closing(m.Body) && s.counts[side] >= MaxMessages {
-		return fmt.Errorf("%w: %s from side %d over the message cap", ErrRejected, m.Type, side)
+		s.void[e.ID] = true
+		return fmt.Errorf("%w: %s from side %d over the message cap", ErrVoid, m.Type, side)
 	}
 	engaged := s.state == Responded || s.state == Disclosing || s.state == Proposing
-	var ok bool
+	var ok, never bool // never: void (see ErrVoid), otherwise "not yet"
 	switch b := m.Body.(type) {
-	case *Respond: // only B, only once, only in Open
-		if side == 1 && s.state == Open {
-			ok = true
+	case *Respond: // only B, only once, only in Open, which never comes back
+		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields) && s.askOK(b.Ask)
+		never = !ok
+		if ok {
 			s.state = Responded // B's round 0
 			s.merge(1, b.Fields)
 		}
@@ -253,7 +297,8 @@ func (s *Session) Apply(m Message, now int64) error {
 		// Round n+1 needs both sides at round n. Not frozen by an accept, and
 		// still applied in Matched and Confirmed: a disclose crossing the other
 		// side's accept, or replayed late, must apply in every order.
-		if (engaged || s.state == Matched || s.state == Confirmed) && b.Round <= MaxRound &&
+		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields) || !s.askOK(b.Ask)
+		if !never && (engaged || s.state == Matched || s.state == Confirmed) && b.Round <= MaxRound &&
 			b.Round == s.round[side]+1 && s.round[1-side] >= s.round[side] {
 			ok = true
 			s.round[side] = b.Round
@@ -283,36 +328,43 @@ func (s *Session) Apply(m Message, now int64) error {
 				// accepts, so both start the 48h window at the same moment.
 				s.state, s.matchedAt, s.matchedProp = Matched, max(s.acceptAt[0], s.acceptAt[1]), s.propID
 			}
+		default: // a second accept of the current proposal: a newer proposal would void it anyway
+			never = s.accepted[side] && b.Proposal == s.propID
 		}
 	case *Confirm: // only in Matched, bound to the matched proposal, once per side
-		if s.state == Matched && e.CreatedAt > s.matchedAt+matchedTTL {
+		if s.state == Matched {
 			// Signed after the shared deadline: void on both replicas alike.
-			s.void[e.ID] = true
-		} else if s.state == Matched && !s.confirmed[side] &&
-			(s.matchedProp != "" && b.Proposal == s.matchedProp || s.matchedProp == "" && b.Proposal == "") {
-			ok = true
-			s.confirmed[side] = true
-			if s.confirmed[1-side] {
-				s.state = Confirmed
+			never = s.confirmed[side] || b.Proposal != s.matchedProp || e.CreatedAt > s.matchedAt+matchedTTL
+			if ok = !never; ok {
+				s.confirmed[side] = true
+				if s.confirmed[1-side] {
+					s.state = Confirmed
+				}
 			}
 		}
 	case *Reveal: // only in Confirmed, once per side; state does not change
-		if s.state == Confirmed && s.revealed[side] == nil {
-			ok = true
-			s.revealed[side] = cloneFields(b.Fields)
+		if s.state == Confirmed {
+			never = s.revealed[side] != nil
+			if ok = !never; ok {
+				s.revealed[side] = cloneFields(b.Fields)
+			}
 		}
 	case *Decline: // either side, from any engaged state or Matched, unless it confirmed
 		// A side that confirmed cannot take it back: the other side's confirm
 		// may already be on its way, and Confirmed must not depend on order.
-		if (engaged || s.state == Matched) && !s.confirmed[side] {
+		never = s.confirmed[side]
+		if !never && (engaged || s.state == Matched) {
 			ok = true
 			s.state = Declined
 		}
 	case *Withdraw: // only the intent author, any non-terminal state, unless A confirmed
-		if side == 0 && !s.confirmed[0] {
-			ok = true
+		never = side != 0 || s.confirmed[0]
+		if ok = !never; ok {
 			s.state = Withdrawn
 		}
+	}
+	if never {
+		s.void[e.ID] = true
 	}
 	if !ok && s.void[e.ID] {
 		return ErrVoid
@@ -323,6 +375,39 @@ func (s *Session) Apply(m Message, now int64) error {
 	s.applied[e.ID] = true
 	s.counts[side]++
 	return nil
+}
+
+// fieldsOK: every disclosed key is in the card's dictionary, neither sensitive
+// nor reveal-only, with a value that passes CheckValue (vacuous for an unknown
+// scenario). It depends only on the message and the card.
+func (s *Session) fieldsOK(fields map[string]any) bool {
+	return s.allOK(fields, func(k string, sp FieldSpec, v any) bool {
+		return !sp.Sensitive && !sp.RevealOnly && s.sc.CheckValue(k, v) == nil
+	})
+}
+
+// askOK: every ask key passes CheckAsk (vacuous for an unknown scenario).
+func (s *Session) askOK(keys []string) bool { return s.sc == nil || s.sc.CheckAsk(keys) == nil }
+
+// termsOK: every term key is term-usable in the dictionary, with a valid term
+// value (checkTermValue: a meal budget cap, a single trade method).
+func (s *Session) termsOK(terms map[string]any) bool {
+	return s.allOK(terms, func(k string, sp FieldSpec, v any) bool {
+		nv, err := NormValue(v)
+		return sp.Terms && err == nil && checkTermValue(s.sc, sp, k, nv) == nil
+	})
+}
+
+func (s *Session) allOK(m map[string]any, ok func(string, FieldSpec, any) bool) bool {
+	if s.sc == nil {
+		return true
+	}
+	for k, v := range m {
+		if sp, known := s.sc.Fields[k]; !known || !ok(k, sp, v) {
+			return false
+		}
+	}
+	return true
 }
 
 // merge folds disclosed fields into side's view, remembering changed keys.

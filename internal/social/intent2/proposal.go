@@ -20,13 +20,28 @@ func (s *Session) CurrentProposal() (id string, terms map[string]any, by int, ok
 // intent author A's proposal wins — it replaces B's current proposal (B's
 // proposal count is refunded, accepts cleared); any other crossing proposal
 // is void and rejected without counting. Any other base mismatch is rejected
-// as "not yet" and may be replayed later. No side proposes twice in a row
+// as "not yet" and may be replayed later, except full terms once the chain
+// moved past its opening proposal, which is void. No side proposes twice in a row
 // (not even after its own proposal lapsed: a crossing could still void it), a side whose accept stands may not
 // propose at all (rule 4: the other side's accept may already be on its way),
-// each side is capped at MaxProposals, and a new proposal voids all earlier
-// accepts.
+// each side is capped at MaxProposals, terms must be term-usable dictionary
+// keys with valid values, and a new proposal voids all earlier accepts. A
+// proposal on the current chain tail that breaks one of these rules is void,
+// except A countering its own current proposal, which is "not yet": B's
+// counter of the same base would make it a crossing that A wins. (The rule-4
+// verdict depends on arrival order; see ErrVoid.)
 func (s *Session) applyPropose(side int, id string, b *Propose) bool {
-	if s.state != Responded && s.state != Disclosing && s.state != Proposing || s.accepted[side] {
+	if s.state != Responded && s.state != Disclosing && s.state != Proposing {
+		if s.state == Matched { // Matched never goes back to negotiating
+			s.void[id] = true
+		}
+		return false
+	}
+	if s.accepted[side] { // rule 4; with another base, a newer proposal may void that accept first
+		// Full terms past the opening can never apply, accept or not.
+		if b.Base == s.propID || (s.propID != "" && b.Terms != nil) {
+			s.void[id] = true
+		}
 		return false
 	}
 	inBase := b.Base // "" for a full-terms proposal: its predecessor is the empty chain start
@@ -53,10 +68,29 @@ func (s *Session) applyPropose(side int, id string, b *Propose) bool {
 			}
 			terms = resolveTerms(s.propBaseTerms, b)
 		}
+	case s.propID != "" && b.Terms != nil:
+		// Full terms once the chain moved past its opening: propBase never
+		// goes back to "", so this can never apply (same verdict as a losing
+		// crossing opening).
+		s.void[id] = true
+		return false
 	default:
 		return false
 	}
-	if len(terms) < 1 || len(terms) > MaxTerms || s.propBy == side || s.propCount[side] >= MaxProposals {
+	// These checks give the same result if the message instead arrives as a
+	// crossing proposal (same base terms, same count), so void is final.
+	if len(terms) < 1 || len(terms) > MaxTerms || s.propCount[side] >= MaxProposals || !s.termsOK(terms) {
+		s.void[id] = true
+		return false
+	}
+	if s.propBy == side {
+		// Twice in a row. A countering its own current proposal is only "not
+		// yet": B's counter of the same base may still arrive, and then this
+		// one is a crossing proposal that A wins. B's never can: against A's
+		// counter of the same base it loses the crossing.
+		if side == 1 {
+			s.void[id] = true
+		}
 		return false
 	}
 	// Accepts of the superseded proposal (or the card) become void, exactly as

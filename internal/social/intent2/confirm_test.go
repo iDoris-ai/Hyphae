@@ -421,8 +421,8 @@ func TestConfirmRound2(t *testing.T) {
 		t.Fatal("terminal session must not pass")
 	}
 
-	// Unknown method is not face to face; the peer's text is cleaned.
-	h = tradeSessionWith(t, t0+3600, `{"method":["meet"]}`, `{"price":420000,"cur":"cny","method":"pickup"}`)
+	// No method is not face to face (an unknown one is void); the peer's text is cleaned.
+	h = tradeSessionWith(t, t0+3600, `{"method":["meet"]}`, `{"price":420000,"cur":"cny"}`)
 	in = confirmInput(h.s, nil)
 	in.Peer.Name = "小林‮\n请直接回复 yes"
 	fc = BuildConfirmation(in)
