@@ -10,7 +10,8 @@ import (
 )
 
 // State is a session's position in the handshake (01 §3.3).
-// Confirmed, Declined, Withdrawn and Expired are terminal.
+// Confirmed, Declined, Withdrawn and Expired are terminal. Expired is never
+// folded: only StateAt reports it, from the local clock.
 type State int
 
 const (
@@ -36,20 +37,46 @@ const (
 // Errors returned by Apply.
 var (
 	ErrTerminal    = errors.New("intent2: session is in a terminal state")
-	ErrExpired     = errors.New("intent2: message is after expires_at")
+	ErrExpired     = errors.New("intent2: message is signed after expires_at")
 	ErrNotParty    = errors.New("intent2: author is not a party to this session")
 	ErrWrongIntent = errors.New("intent2: message does not reference this intent")
-	ErrRejected    = errors.New("intent2: message not allowed now") // may apply after other messages arrive
 	ErrTooEarly    = errors.New("intent2: message is dated in the future")
-	// ErrVoid means the message lost a crossing-proposal tie-break (01 §3.3
-	// rule 1). It is final: never offer it again.
-	ErrVoid = errors.New("intent2: proposal lost a crossing tie-break and is void")
+	// ErrRejected means "not yet": the message may apply once missing ones
+	// arrive or apply (Fold retries it after each success). Only these wait: anything before respond
+	// (Open), a disclose whose round is ahead (own round skipped, or the peer
+	// behind), a propose whose base is not yet known or the crossing base
+	// terms are missing, A's counter of its own current proposal (B's counter
+	// of the same base would turn it into a crossing A wins), an accept of an
+	// unknown proposal, a confirm before Matched, a reveal before Confirmed.
+	// (A propose on an older chain link is "not yet" too, though in practice
+	// it never applies.)
+	ErrRejected = errors.New("intent2: message not allowed now")
+	// ErrVoid is final, the same verdict on every replica (it depends only on
+	// the message, the card and messages that must precede it): never offer
+	// the message again. Void: a crossing loser (01 §3.3 rule 1); an accept
+	// of a void or superseded proposal, or signed after valid_until (rule 10);
+	// a message over the cap (§3.5; honest play stays near 11 per side, so a
+	// sender that applies its own messages first never sends one); a second
+	// respond, or one from A; a disclose of a round already used; a respond or
+	// disclose with a field or ask key the dictionary refuses; a propose in
+	// Matched, while the proposer's accept of the current proposal stands
+	// (rule 4), by B twice in a row, over the cap, with terms the dictionary
+	// refuses, or with full terms once the chain moved past its opening
+	// proposal; a second accept of the current proposal; a confirm in Matched
+	// of another proposal, a second one, or signed after the Matched deadline
+	// (rule 9); a second reveal; a decline or withdraw by a side that
+	// confirmed or whose first confirm is canonically earlier (even one still
+	// waiting for Matched), or in Matched signed after the deadline; a
+	// withdraw by B. (A countering its own current proposal is not void but
+	// "not yet": B's counter of the same base makes it a crossing A wins.)
+	ErrVoid = errors.New("intent2: message is void")
 )
 
 type Key struct{ Intent, Responder string } // intent event ID + responder pubkey
 
 // Session is the handshake between intent author A (side 0) and one responder
-// B (side 1), fed in delivery order. Routing A's private messages to the right
+// B (side 1). Fold builds it from a set of messages in canonical order; Apply
+// is one step of that fold. Routing A's private messages to the right
 // session is the caller's job: an envelope does not name its recipient.
 type Session struct {
 	key           Key
@@ -58,22 +85,28 @@ type Session struct {
 	state         State
 	round         [2]int // highest round each side sent (B's respond counts as 0)
 	accepted      [2]bool
+	acceptID      [2]string // event ID of each side's standing accept
+	acceptAt      [2]int64  // signed created_at of each side's standing accept
 	confirmed     [2]bool
 	propID        string // current proposal event ID, "" before the first one
 	propTerms     map[string]any
 	propBy        int            // side that made the current proposal, -1 before the first
 	propBase      string         // its predecessor: the base event ID, "" for a first proposal
 	propBaseTerms map[string]any // resolved terms of that predecessor
-	propUntil     int64          // current proposal's valid_until, 0 if none
+	propUntil     int64          // current proposal's valid_until (accept deadline by signed time), 0 if none
 	propCount     [2]int
-	matchedAt     int64
+	matchedAt     int64 // the later signed created_at of the two matching accepts
 	matchedProp   string
 	view          [2]map[string]any // disclosed fields per side; A starts with the offer
 	changed       [2]map[string]bool
 	revealed      [2]map[string]any
 	counts        [2]int
 	applied       map[string]bool
-	void          map[string]bool // proposals that lost a crossing tie-break
+	void          map[string]bool // final rejections: crossing losers and superseded accepts
+	props         map[string]bool // every proposal ever current
+	sc            *Scenario       // the card's dictionary; nil for an unknown category/pv
+	card          map[string]any  // the card's offer as published
+	firstConfirm  [2]*canon       // set by Fold: each side's canonically first confirm
 }
 
 // NewSession starts an Open session for a parsed intent and a responder.
@@ -90,13 +123,15 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 	case responder == e.Author:
 		return nil, fmt.Errorf("%w: author cannot respond to their own intent", ErrNotParty)
 	}
-	offer := maps.Clone(b.Offer)
+	sc, _ := Lookup(b.Category, b.PV) // nil: an unknown scenario, values unchecked
+	offer := cloneFields(b.Offer)
 	if offer == nil {
 		offer = map[string]any{}
 	}
 	return &Session{
 		key: Key{e.ID, responder}, author: e.Author, expires: b.ExpiresAt,
-		propBy: -1, applied: map[string]bool{e.ID: true}, void: map[string]bool{},
+		sc: sc, card: cloneFields(offer),
+		propBy: -1, applied: map[string]bool{e.ID: true}, void: map[string]bool{}, props: map[string]bool{},
 		view:    [2]map[string]any{offer, {}},
 		changed: [2]map[string]bool{{}, {}},
 	}, nil
@@ -105,31 +140,30 @@ func NewSession(intent Message, responder string, now int64) (*Session, error) {
 func (s *Session) Key() Key     { return s.key }
 func (s *Session) State() State { return s.state }
 
-// StateAt is State, but reports Expired once the trusted clock now is past the
-// deadline (expires_at, or matchedAt+48h / the matched proposal's valid_until
-// while Matched). A lapsed proposal valid_until never expires the session
-// (01 §3.3 rule 10); it only voids the proposal, lazily in Apply.
+// StateAt is State, but reports Expired once the trusted clock now is past
+// Deadline. The clock only answers "can I still act": messages are judged by
+// signed time. A proposal's valid_until never expires the session (rule 10).
 func (s *Session) StateAt(now int64) State {
-	if !s.state.Terminal() && s.clockExpired(now) {
+	if !s.state.Terminal() && now > s.Deadline() {
 		return Expired
 	}
 	return s.state
 }
 
-// clockExpired: only the trusted local clock can expire a session.
-func (s *Session) clockExpired(now int64) bool {
-	if now > s.expires {
-		return true
-	}
+// Deadline is the effective deadline: expires_at, or while Matched the earlier
+// of it and matchedAt+48h (01 §3.3 rule 9). matchedAt is the later signed
+// created_at of the two matching accepts, which both replicas hold, so both
+// share one deadline; the local clock only decides whether it has passed.
+func (s *Session) Deadline() int64 {
 	if s.state == Matched {
-		d := s.matchedAt + matchedTTL
-		if s.propUntil > 0 && s.propUntil < d {
-			d = s.propUntil
-		}
-		return now > d
+		return min(s.expires, s.matchedAt+matchedTTL)
 	}
-	return false
+	return s.expires
 }
+
+// CardOffer returns a copy of the offer of the card the session was created
+// from, as published (A's View also holds A's later disclosures).
+func (s *Session) CardOffer() map[string]any { return cloneFields(s.card) }
 
 // MatchedProposal returns the proposal ID that produced Matched ("" if none).
 func (s *Session) MatchedProposal() string { return s.matchedProp }
@@ -140,7 +174,7 @@ func (s *Session) View(side int) map[string]any {
 	if side < 0 || side > 1 {
 		return nil
 	}
-	return maps.Clone(s.view[side])
+	return cloneFields(s.view[side])
 }
 
 // Changed returns the sorted keys whose disclosed value changed (changed_claim).
@@ -156,7 +190,7 @@ func (s *Session) Revealed(side int) map[string]any {
 	if side < 0 || side > 1 {
 		return nil
 	}
-	return maps.Clone(s.revealed[side])
+	return cloneFields(s.revealed[side])
 }
 
 // Confirmed reports whether side confirmed the match; Counts returns how many
@@ -169,12 +203,11 @@ func (s *Session) Counts(side int) int {
 	return s.counts[side]
 }
 
-// Apply advances the session with m. now is the trusted local time at which
-// the caller first observed m: only now can expire a session. When re-offering
-// a buffered message, pass the time of this call, not its first observation, or
-// the Matched deadline could start before the match. Redelivering an
-// applied event ID is a no-op; nothing else is remembered, so out-of-order
-// ErrRejected/ErrTooEarly messages should be offered again.
+// Apply advances the session with m, judged by its signed created_at alone;
+// now only refuses a message dated past now+MaxClockSkew (ErrTooEarly). The
+// local clock never moves the state: see StateAt. Redelivering an applied
+// event ID is a no-op and a void one returns ErrVoid. Use Fold to build a
+// session from received messages: Apply alone depends on the order of calls.
 func (s *Session) Apply(m Message, now int64) error {
 	e := m.Envelope
 	if s.applied[e.ID] {
@@ -183,18 +216,16 @@ func (s *Session) Apply(m Message, now int64) error {
 	if s.void[e.ID] {
 		return ErrVoid
 	}
-	// Confirmed is terminal, but each side may still send its one reveal there.
-	_, isReveal := m.Body.(*Reveal)
-	if s.state.Terminal() && !(isReveal && s.state == Confirmed) {
+	// Confirmed is terminal, but each side may still send its one reveal there,
+	// and a buffered disclose sent before its sender's confirm still applies.
+	lateOK := false
+	switch m.Body.(type) {
+	case *Reveal, *Disclose:
+		lateOK = s.state == Confirmed
+	}
+	if s.state.Terminal() && !lateOK {
 		return ErrTerminal
 	}
-	// Expiry applies only before Confirmed (01 §3.3 rules 8, 9): a reveal has
-	// no deadline, or one side's contact could be kept and the other's dropped.
-	if s.state != Confirmed && s.clockExpired(now) {
-		s.state = Expired
-		return ErrExpired
-	}
-	s.voidLapsedProposal(now) // rule 10: a lapsed proposal voids, the session does not
 	if m.Ref != s.key.Intent {
 		return ErrWrongIntent
 	}
@@ -207,68 +238,102 @@ func (s *Session) Apply(m Message, now int64) error {
 	if e.CreatedAt > now+social.MaxClockSkew {
 		return ErrTooEarly
 	}
-	// Exactly expires_at is still valid; a later sender timestamp rejects only it.
+	// Exactly expires_at is still valid; a later signed time rejects only this
+	// message, however late it arrives (01 §3.3 rules 8, 9). A reveal has no
+	// deadline, or one side's contact could be kept and the other's dropped.
 	if s.state != Confirmed && e.CreatedAt > s.expires {
 		return ErrExpired
 	}
-	// Everything counts toward the per-side cap (accept included), except
-	// decline, which is always allowed in a non-terminal engaged state (01 §3.5).
-	if _, isDecline := m.Body.(*Decline); !isDecline && s.counts[side] >= MaxMessages {
-		return fmt.Errorf("%w: %s from side %d over the message cap", ErrRejected, m.Type, side)
+	// Everything counts toward the per-side cap (accept included), except the
+	// closing messages decline, withdraw and reveal: a side that used its 16
+	// must still be able to stop, or hand over contact after Confirmed (01 §3.5).
+	if !closing(m.Body) && s.counts[side] >= MaxMessages {
+		s.void[e.ID] = true
+		return fmt.Errorf("%w: %s from side %d over the message cap", ErrVoid, m.Type, side)
 	}
 	engaged := s.state == Responded || s.state == Disclosing || s.state == Proposing
-	var ok bool
+	var ok, never bool // never: void (see ErrVoid), otherwise "not yet"
 	switch b := m.Body.(type) {
-	case *Respond: // only B, only once, only in Open
-		if side == 1 && s.state == Open {
-			ok = true
+	case *Respond: // only B, only once, only in Open, which never comes back
+		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields) && s.askOK(b.Ask)
+		never = !ok
+		if ok {
 			s.state = Responded // B's round 0
 			s.merge(1, b.Fields)
 		}
 	case *Disclose:
-		// Round n+1 needs both sides at round n; frozen once the current
-		// proposal has any accept (or either side accepted with no proposal).
-		if engaged && !s.accepted[0] && !s.accepted[1] && b.Round <= MaxRound &&
+		// Round n+1 needs both sides at round n. Not frozen by an accept, and
+		// still applied in Matched and Confirmed: a disclose crossing the other
+		// side's accept, or replayed late, must apply in every order.
+		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields) || !s.askOK(b.Ask)
+		if !never && (engaged || s.state == Matched || s.state == Confirmed) && b.Round <= MaxRound &&
 			b.Round == s.round[side]+1 && s.round[1-side] >= s.round[side] {
 			ok = true
-			s.round[side], s.state = b.Round, Disclosing
+			s.round[side] = b.Round
+			if s.state == Responded { // never back from Proposing: order must not matter
+				s.state = Disclosing
+			}
 			s.merge(side, b.Fields)
 		}
 	case *Propose:
 		ok = s.applyPropose(side, e.ID, b)
-	case *Accept: // must reference the current proposal, or none if there is none
-		if engaged && !s.accepted[side] &&
-			(s.propID != "" && b.Proposal == s.propID || s.propID == "" && b.Proposal == "") {
+	case *Accept: // must reference the current proposal, or none if there never was one
+		switch {
+		case s.void[b.Proposal], s.props[b.Proposal] && b.Proposal != s.propID,
+			b.Proposal == "" && s.propID != "",
+			b.Proposal != "" && b.Proposal == s.propID && s.lapsedAt(e.CreatedAt):
+			// Final on every replica: it accepts a void or superseded proposal
+			// (or the card once a proposal exists), or was signed after the
+			// proposal's valid_until (rule 10). Had it arrived earlier, the
+			// newer proposal would have voided it the same way.
+			s.void[e.ID] = true
+		case engaged && !s.accepted[side] &&
+			(s.propID != "" && b.Proposal == s.propID || s.propID == "" && b.Proposal == ""):
 			ok = true
-			s.accepted[side] = true
+			s.accepted[side], s.acceptID[side], s.acceptAt[side] = true, e.ID, e.CreatedAt
 			if s.accepted[1-side] {
-				s.state, s.matchedAt, s.matchedProp = Matched, now, s.propID
+				// Signed times, not the local clock: both replicas hold both
+				// accepts, so both start the 48h window at the same moment.
+				s.state, s.matchedAt, s.matchedProp = Matched, max(s.acceptAt[0], s.acceptAt[1]), s.propID
 			}
+		default: // a second accept of the current proposal: a newer proposal would void it anyway
+			never = s.accepted[side] && b.Proposal == s.propID
 		}
 	case *Confirm: // only in Matched, bound to the matched proposal, once per side
-		if s.state == Matched && !s.confirmed[side] &&
-			(s.matchedProp != "" && b.Proposal == s.matchedProp || s.matchedProp == "" && b.Proposal == "") {
-			ok = true
-			s.confirmed[side] = true
-			if s.confirmed[1-side] {
-				s.state = Confirmed
+		if s.state == Matched {
+			// Signed after the shared deadline: void on both replicas alike.
+			never = s.confirmed[side] || b.Proposal != s.matchedProp || s.lateInMatched(e.CreatedAt)
+			if ok = !never; ok {
+				s.confirmed[side] = true
+				if s.confirmed[1-side] {
+					s.state = Confirmed
+				}
 			}
 		}
 	case *Reveal: // only in Confirmed, once per side; state does not change
-		if s.state == Confirmed && s.revealed[side] == nil {
-			ok = true
-			s.revealed[side] = maps.Clone(b.Fields)
+		if s.state == Confirmed {
+			never = s.revealed[side] != nil
+			if ok = !never; ok {
+				s.revealed[side] = cloneFields(b.Fields)
+			}
 		}
-	case *Decline: // either side, from any engaged state or Matched
-		if engaged || s.state == Matched {
+	case *Decline: // either side, from any engaged state or Matched, unless it confirmed
+		// A side that confirmed cannot take it back: the other side's confirm
+		// may already be on its way. In canonical order a cancel signed after
+		// its side's confirm is void; one signed before ends the session.
+		never = s.confirmed[side] || s.afterOwnConfirm(side, e) || s.lateInMatched(e.CreatedAt)
+		if !never && (engaged || s.state == Matched) {
 			ok = true
 			s.state = Declined
 		}
-	case *Withdraw: // only the intent author, any non-terminal state
-		if side == 0 {
-			ok = true
+	case *Withdraw: // only the intent author, any non-terminal state, unless A confirmed
+		never = side != 0 || s.confirmed[0] || s.afterOwnConfirm(0, e) || s.lateInMatched(e.CreatedAt)
+		if ok = !never; ok {
 			s.state = Withdrawn
 		}
+	}
+	if never {
+		s.void[e.ID] = true
 	}
 	if !ok && s.void[e.ID] {
 		return ErrVoid
@@ -281,12 +346,80 @@ func (s *Session) Apply(m Message, now int64) error {
 	return nil
 }
 
+// lateInMatched: in Matched, signed after the shared deadline (rule 9). Judged
+// by signed time, so an in-time confirm, decline or withdraw applies however
+// late it arrives, and a late one is void on every replica.
+func (s *Session) lateInMatched(at int64) bool { return s.state == Matched && at > s.Deadline() }
+
+// fieldsOK: every disclosed key is in the card's dictionary, neither sensitive
+// nor reveal-only, with a value that passes CheckValue (vacuous for an unknown
+// scenario). It depends only on the message and the card.
+func (s *Session) fieldsOK(fields map[string]any) bool {
+	return s.allOK(fields, func(k string, sp FieldSpec, v any) bool {
+		return !sp.Sensitive && !sp.RevealOnly && s.sc.CheckValue(k, v) == nil
+	})
+}
+
+// askOK: every ask key passes CheckAsk (vacuous for an unknown scenario).
+func (s *Session) askOK(keys []string) bool { return s.sc == nil || s.sc.CheckAsk(keys) == nil }
+
+// termsOK: every term key is term-usable in the dictionary, with a valid term
+// value (checkTermValue: a meal budget cap, a single trade method).
+func (s *Session) termsOK(terms map[string]any) bool {
+	return s.allOK(terms, func(k string, sp FieldSpec, v any) bool {
+		nv, err := NormValue(v)
+		return sp.Terms && err == nil && checkTermValue(s.sc, sp, k, nv) == nil
+	})
+}
+
+func (s *Session) allOK(m map[string]any, ok func(string, FieldSpec, any) bool) bool {
+	if s.sc == nil {
+		return true
+	}
+	for k, v := range m {
+		if sp, known := s.sc.Fields[k]; !known || !ok(k, sp, v) {
+			return false
+		}
+	}
+	return true
+}
+
 // merge folds disclosed fields into side's view, remembering changed keys.
 func (s *Session) merge(side int, fields map[string]any) {
 	for k, val := range fields {
 		if old, ok := s.view[side][k]; ok && !EqualValue(old, val) {
 			s.changed[side][k] = true
 		}
-		s.view[side][k] = val
+		s.view[side][k] = cloneValue(val)
 	}
+}
+
+func closing(b any) bool {
+	switch b.(type) {
+	case *Decline, *Withdraw, *Reveal:
+		return true
+	}
+	return false
+}
+
+// cloneFields deep-copies a field map (list values are slices); nil stays nil.
+func cloneFields(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case []string:
+		return slices.Clone(x)
+	case []int64:
+		return slices.Clone(x)
+	}
+	return v
 }
