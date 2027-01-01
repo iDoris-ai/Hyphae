@@ -8,9 +8,9 @@
 
 ## 范围
 
-做：01、02 里的消息、状态机、意图记录与投影检查、三个场景字典、确定性匹配与条款检查、规则类警示（`by: rule`）、`final_confirmation`、终端确认、`reveal`。
+做：01、02 里的消息、状态机（规范顺序折叠）、意图记录与投影检查、三个场景字典、确定性匹配与条款检查、规则类警示（`by: rule`）、`final_confirmation`、终端确认、`reveal`；`mandate.peers`、`gate.friends_only`、开启会话的陌生人上限（01 §4.6）、拉黑对协议消息生效、撤回时的卡片墓碑（01 §3.4）；`hyphae contract` 的 `intent_scenarios`（支持的 `(category, pv)`，以 contract 小版本升级加入）。
 
-不做（体验版）：模型类警示（`by: model`，由扮演 agent 的模型自己提醒）、邀请链和信誉分门槛（`peer` 摘要只填关系和第一次见到的时间）、引荐、评价、守护进程自动同步（用 `hyphae intent sync` 手动拉取）、约饭建群、passkey。
+不做（体验版）：模型类警示（`by: model`，由扮演 agent 的模型自己提醒）、邀请链和信誉分门槛（`gate.chain`、`gate.min_score` 不检查，不产生 `no_chain`、`low_score`；`peer` 摘要只填关系和第一次见到的时间，「第一次见到」取本机关系记录里第一次联系的时间（没有记录为 0，此时 `new_identity` 照常出现）；不读年龄背书，交友总有 `age_unverified`；没有见面记录，约饭总有 `first_meet`（文案只说本机没有记录）；不检查邀请链，`peer.chain` 省略，`score` 为 0，`name` 为空）、每身份公开意图数上限、引荐、评价、守护进程自动同步（用 `hyphae intent sync` 手动拉取）、约饭建群和多人会话的 `decline(busy)`、passkey。
 
 ## 包与命令
 
@@ -26,8 +26,9 @@
 | `intent publish --as A --file record.json` | 校验记录，展示发布确认，终端输入 `yes` 后发布卡片 |
 | `intent find --as B --category trade` | 列出公开卡片 |
 | `intent respond <intent> --as B --file record.json --fields k1,k2` | 用 B 自己的记录响应。`--fields` 只能从记录里**挑选** key，值一律取自记录，出站前过投影检查；要改值就改记录并重新批准 |
-| `intent disclose / propose / accept / decline / withdraw <session>` | 会话动作；`propose` 用 `--set`/`--unset` 还价；越出授权的条款拒绝 |
-| `intent sync --as X` | 从 relay 拉取会话消息并应用，打印新事件、匹配结果、警示；会话到了 Confirmed 而本方的 `reveal` 还没发，就在这里补发（先确认的一方靠它交出联系方式） |
+| `intent disclose / propose / accept / decline <session>` | 会话动作；`propose` 用 `--set`/`--unset` 还价，`--accept` 同时接受自己的提案；越出授权的条款要人在终端批准 |
+| `intent withdraw <intent> --as A` | 撤回自己的意图：给每个还没结束的会话发 `withdraw`，全部结束后发卡片墓碑（01 §3.4） |
+| `intent sync --as X` | 从 relay 拉取会话消息并应用，重发日志里还没发布成功的己方消息，打印新事件、匹配结果、警示；交友场景里 accept 时人已同意、所见内容没变、没有 danger/block 警示、且这次完整拉取了全部 relay 的历史时，在这里自动发 `confirm`，否则提示人手动 `confirm`；会话到了 Confirmed 而本方的 `reveal` 还没发，就在这里补发（先确认的一方靠它交出联系方式） |
 | `intent show <session>` | 状态、双方视图、匹配结果、警示、当前提案、`final_confirmation` |
 | `intent confirm <session>` | 仅限终端：展示最终确认，`yes` 加逐条勾选 danger 后发 `confirm`；如果此时对方已经确认，就立即发 `reveal`，否则由之后的 `sync` 补发 |
 | `intent list --as X` | 本机的意图和会话 |
