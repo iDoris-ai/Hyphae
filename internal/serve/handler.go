@@ -182,6 +182,13 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/identities/default": {"POST": h.identityUse},
 		"/v1/contacts":           {"GET": h.contactList, "POST": h.contactAdd},
 		"/v1/contacts/{name}":    {"PATCH": h.contactRename, "DELETE": h.contactRemove},
+
+		// groups.go
+		"/v1/groups":              {"GET": h.groupList},
+		"/v1/groups/{id}/history": {"GET": h.groupHistory},
+		"/v1/groups/{id}/invites": {"GET": h.groupInvites},
+		"/v1/groups/{id}/members": {"GET": h.groupMembers},
+		"/v1/groups/{id}/status":  {"GET": h.groupStatus},
 	}
 }
 

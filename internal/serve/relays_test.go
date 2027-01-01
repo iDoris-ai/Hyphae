@@ -125,6 +125,7 @@ func TestContractEndpoint(t *testing.T) {
 		"GET /health", "DELETE /v1/contacts/{name}", "PATCH /v1/contacts/{name}", "GET /v1/contacts", "POST /v1/contacts",
 		"GET /v1/contract", "GET /v1/identities", "POST /v1/identities", "POST /v1/identities/default",
 		"GET /v1/relays", "PUT /v1/relays", "GET /v1/relays/info", "POST /v1/unlock",
+		"GET /v1/groups", "GET /v1/groups/{id}/history", "GET /v1/groups/{id}/invites", "GET /v1/groups/{id}/members", "GET /v1/groups/{id}/status",
 	}
 	slices.Sort(list)
 	slices.Sort(wantList)

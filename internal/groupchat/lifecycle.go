@@ -44,21 +44,46 @@ type cliSession struct {
 	store *Store
 }
 
+// KeyLoader returns the keystore a group command acts on: the CLI reads it
+// with its password prompt, hyphae serve passes the copy it holds.
+type KeyLoader func() (*types.KeyStore, error)
+
+func cliKeys(c *cli.Command) KeyLoader {
+	return func() (*types.KeyStore, error) {
+		return identity.LoadKeyStoreForCommand(identity.KeyStoreCommandOptions{
+			JSONMode:      common.JSONMode(c),
+			RequireSecret: true,
+			PasswordStdin: c.Bool("password-stdin"),
+			Stdin:         os.Stdin,
+		})
+	}
+}
+
 func openSession(c *cli.Command) (cliSession, error) {
-	ks, err := identity.LoadKeyStoreForCommand(identity.KeyStoreCommandOptions{
-		JSONMode:      common.JSONMode(c),
-		RequireSecret: true,
-		PasswordStdin: c.Bool("password-stdin"),
-		Stdin:         os.Stdin,
-	})
+	return openSessionAs(cliKeys(c), c.String("identity"), true)
+}
+
+// openSessionAs acts as nickname, the default identity when empty. Reads pass
+// secret false: a locked keystore then gives the stored public key; an open
+// one (every CLI run) still derives it from the secret key.
+func openSessionAs(load KeyLoader, nickname string, secret bool) (cliSession, error) {
+	ks, err := load()
 	if err != nil {
 		return cliSession{}, err
 	}
-	sk, err := identity.GetSecretKey(ks, c.String("identity"))
+	var sk nostr.SecretKey
+	var pk nostr.PubKey
+	if secret || !ks.Encrypted || ks.MasterKey != nil {
+		if sk, err = identity.GetSecretKey(ks, nickname); err == nil {
+			pk = sk.Public()
+		}
+	} else {
+		pk, err = identity.GetPublicKey(ks, nickname)
+	}
 	if err != nil {
 		return cliSession{}, userInputError(err)
 	}
-	me, err := canonicalLocalNpub(common.EncodeNpub(sk.Public()))
+	me, err := canonicalLocalNpub(common.EncodeNpub(pk))
 	if err != nil {
 		return cliSession{}, err
 	}
@@ -173,17 +198,27 @@ func (s *Store) listInvites(localNpub, groupID string) ([]inviteListEntry, error
 	return entries, rows.Err()
 }
 
+type invitesView struct {
+	Invites []inviteListEntry `json:"invites"`
+}
+
 func listInvitesCommand(c *cli.Command) ([]inviteListEntry, error) {
-	if err := requireGroupID(c.String("group")); err != nil {
-		return nil, err
+	view, err := Invites(cliKeys(c), c.String("identity"), c.String("group"))
+	return view.Invites, err
+}
+
+// Invites is `groupchat invite list`: the invitations stored for one group.
+func Invites(load KeyLoader, nickname, groupID string) (invitesView, error) {
+	if err := requireGroupID(groupID); err != nil {
+		return invitesView{}, err
 	}
-	session, err := openSession(c)
+	session, err := openSessionAs(load, nickname, false)
 	if err != nil {
-		return nil, err
+		return invitesView{}, err
 	}
 	defer session.db.Close()
-	entries, err := session.store.listInvites(session.me, c.String("group"))
-	return entries, userInputError(err)
+	entries, err := session.store.listInvites(session.me, groupID)
+	return invitesView{entries}, userInputError(err)
 }
 
 func acceptGroupCommand(c *cli.Command) (acceptView, error) {
