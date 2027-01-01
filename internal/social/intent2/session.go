@@ -10,7 +10,8 @@ import (
 )
 
 // State is a session's position in the handshake (01 §3.3).
-// Confirmed, Declined, Withdrawn and Expired are terminal.
+// Confirmed, Declined, Withdrawn and Expired are terminal. Expired is never
+// folded: only StateAt reports it, from the local clock.
 type State int
 
 const (
@@ -36,12 +37,12 @@ const (
 // Errors returned by Apply.
 var (
 	ErrTerminal    = errors.New("intent2: session is in a terminal state")
-	ErrExpired     = errors.New("intent2: message is after expires_at")
+	ErrExpired     = errors.New("intent2: message is signed after expires_at")
 	ErrNotParty    = errors.New("intent2: author is not a party to this session")
 	ErrWrongIntent = errors.New("intent2: message does not reference this intent")
 	ErrTooEarly    = errors.New("intent2: message is dated in the future")
 	// ErrRejected means "not yet": the message may apply once missing ones
-	// arrive, so offer it again. Only these wait: anything before respond
+	// arrive or apply (Fold retries it after each success). Only these wait: anything before respond
 	// (Open), a disclose whose round is ahead (own round skipped, or the peer
 	// behind), a propose whose base is not yet known or the crossing base
 	// terms are missing, A's counter of its own current proposal (B's counter
@@ -50,47 +51,32 @@ var (
 	// (A propose on an older chain link is "not yet" too, though in practice
 	// it never applies.)
 	ErrRejected = errors.New("intent2: message not allowed now")
-	// ErrVoid is final: never offer the message again; the session does not
-	// change. Void: a crossing loser (01 §3.3 rule 1); an accept of a void or
-	// superseded proposal, or signed after valid_until (rule 10); a message
-	// over the cap (§3.5); a second respond, or one from A; a disclose of a
-	// round already used; a respond or disclose with a field or ask key the
-	// dictionary refuses; a propose in Matched, while the proposer's accept
-	// of the current proposal stands (rule 4), by B twice in a row, over the
-	// cap, with terms the dictionary refuses, or with full terms once the
-	// chain moved past its opening proposal; a second accept of the
-	// current proposal; a confirm in Matched of another proposal, a second
-	// one, or signed after the Matched deadline (rule 9); a second reveal; a
-	// decline or withdraw by a side that confirmed; a withdraw by B.
-	//
-	// Messages an honest sender sends (it applies each of its own messages
-	// locally before sending) get the same verdict on every replica whatever
-	// the arrival order. A buggy or dishonest sender can make the verdict
-	// depend on arrival order; arrival order, not a canonical order, decides
-	// these until the fold of 28/35:
-	//   - Two messages one side sent without seeing each other: duplicate
-	//     respond, disclose of the same round, accept, confirm or reveal, or
-	//     two proposals by one side on the same base. The first to arrive
-	//     applies and the other is void, so replicas can keep different ones.
-	//   - The cap counts messages in the order they applied, so which one
-	//     ends up over 16 depends on arrival order. Honest play stays near 11
-	//     per side and never reaches it.
-	//   - Rule 4: a side's counter of P is void if that side's own accept of
-	//     P arrived first, and applies (voiding the accept) otherwise.
-	//   - Same state, different error: a proposal that can never apply may be
-	//     ErrVoid on one replica and stay ErrRejected on another (B's second
-	//     counter of A's P is a losing crossing right after B's first counter
-	//     Y, but a propose on an older link once A countered Y; likewise B's
-	//     counter Z of Y when A's same-side counter X of P is still waiting,
-	//     versus after X won the crossing). Neither replica applies it.
-	// ErrExpired is outside this: it depends on the local clock.
+	// ErrVoid is final, the same verdict on every replica (it depends only on
+	// the message, the card and messages that must precede it): never offer
+	// the message again. Void: a crossing loser (01 §3.3 rule 1); an accept
+	// of a void or superseded proposal, or signed after valid_until (rule 10);
+	// a message over the cap (§3.5; honest play stays near 11 per side, so a
+	// sender that applies its own messages first never sends one); a second
+	// respond, or one from A; a disclose of a round already used; a respond or
+	// disclose with a field or ask key the dictionary refuses; a propose in
+	// Matched, while the proposer's accept of the current proposal stands
+	// (rule 4), by B twice in a row, over the cap, with terms the dictionary
+	// refuses, or with full terms once the chain moved past its opening
+	// proposal; a second accept of the current proposal; a confirm in Matched
+	// of another proposal, a second one, or signed after the Matched deadline
+	// (rule 9); a second reveal; a decline or withdraw by a side that
+	// confirmed or whose first confirm is canonically earlier (even one still
+	// waiting for Matched), or in Matched signed after the deadline; a
+	// withdraw by B. (A countering its own current proposal is not void but
+	// "not yet": B's counter of the same base makes it a crossing A wins.)
 	ErrVoid = errors.New("intent2: message is void")
 )
 
 type Key struct{ Intent, Responder string } // intent event ID + responder pubkey
 
 // Session is the handshake between intent author A (side 0) and one responder
-// B (side 1), fed in delivery order. Routing A's private messages to the right
+// B (side 1). Fold builds it from a set of messages in canonical order; Apply
+// is one step of that fold. Routing A's private messages to the right
 // session is the caller's job: an envelope does not name its recipient.
 type Session struct {
 	key           Key
@@ -120,6 +106,7 @@ type Session struct {
 	props         map[string]bool // every proposal ever current
 	sc            *Scenario       // the card's dictionary; nil for an unknown category/pv
 	card          map[string]any  // the card's offer as published
+	firstConfirm  [2]*canon       // set by Fold: each side's canonically first confirm
 }
 
 // NewSession starts an Open session for a parsed intent and a responder.
@@ -154,16 +141,14 @@ func (s *Session) Key() Key     { return s.key }
 func (s *Session) State() State { return s.state }
 
 // StateAt is State, but reports Expired once the trusted clock now is past
-// Deadline. A proposal's valid_until never expires the session (01 §3.3 rule 10).
+// Deadline. The clock only answers "can I still act": messages are judged by
+// signed time. A proposal's valid_until never expires the session (rule 10).
 func (s *Session) StateAt(now int64) State {
-	if !s.state.Terminal() && s.clockExpired(now) {
+	if !s.state.Terminal() && now > s.Deadline() {
 		return Expired
 	}
 	return s.state
 }
-
-// clockExpired: only the trusted local clock can expire a session.
-func (s *Session) clockExpired(now int64) bool { return now > s.Deadline() }
 
 // Deadline is the effective deadline: expires_at, or while Matched the earlier
 // of it and matchedAt+48h (01 §3.3 rule 9). matchedAt is the later signed
@@ -218,11 +203,11 @@ func (s *Session) Counts(side int) int {
 	return s.counts[side]
 }
 
-// Apply advances the session with m. now is the trusted local time of this
-// call: only now can expire a session, and only once it is past Deadline.
-// Redelivering an applied event ID is a no-op and a void one returns ErrVoid;
-// nothing else is remembered, so out-of-order ErrRejected/ErrTooEarly messages
-// should be offered again.
+// Apply advances the session with m, judged by its signed created_at alone;
+// now only refuses a message dated past now+MaxClockSkew (ErrTooEarly). The
+// local clock never moves the state: see StateAt. Redelivering an applied
+// event ID is a no-op and a void one returns ErrVoid. Use Fold to build a
+// session from received messages: Apply alone depends on the order of calls.
 func (s *Session) Apply(m Message, now int64) error {
 	e := m.Envelope
 	if s.applied[e.ID] {
@@ -241,25 +226,6 @@ func (s *Session) Apply(m Message, now int64) error {
 	if s.state.Terminal() && !lateOK {
 		return ErrTerminal
 	}
-	// Expiry applies only before Confirmed (01 §3.3 rules 8, 9): a reveal has
-	// no deadline, or one side's contact could be kept and the other's dropped.
-	// While Matched the clock does not move the state: a confirm signed by the
-	// shared deadline still applies however late it arrives, as on the other
-	// replica (rule 9); one signed after it is void below. So do a disclose
-	// (rule 5) and a reveal ("not yet" until Confirmed), or one replica could
-	// drop what the other keeps. StateAt reports Expired meanwhile; every
-	// other message is refused.
-	if s.state != Confirmed && s.clockExpired(now) {
-		if s.state != Matched {
-			s.state = Expired
-			return ErrExpired
-		}
-		switch m.Body.(type) {
-		case *Confirm, *Disclose, *Reveal:
-		default:
-			return ErrExpired
-		}
-	}
 	if m.Ref != s.key.Intent {
 		return ErrWrongIntent
 	}
@@ -272,7 +238,9 @@ func (s *Session) Apply(m Message, now int64) error {
 	if e.CreatedAt > now+social.MaxClockSkew {
 		return ErrTooEarly
 	}
-	// Exactly expires_at is still valid; a later sender timestamp rejects only it.
+	// Exactly expires_at is still valid; a later signed time rejects only this
+	// message, however late it arrives (01 §3.3 rules 8, 9). A reveal has no
+	// deadline, or one side's contact could be kept and the other's dropped.
 	if s.state != Confirmed && e.CreatedAt > s.expires {
 		return ErrExpired
 	}
@@ -334,7 +302,7 @@ func (s *Session) Apply(m Message, now int64) error {
 	case *Confirm: // only in Matched, bound to the matched proposal, once per side
 		if s.state == Matched {
 			// Signed after the shared deadline: void on both replicas alike.
-			never = s.confirmed[side] || b.Proposal != s.matchedProp || e.CreatedAt > s.matchedAt+matchedTTL
+			never = s.confirmed[side] || b.Proposal != s.matchedProp || s.lateInMatched(e.CreatedAt)
 			if ok = !never; ok {
 				s.confirmed[side] = true
 				if s.confirmed[1-side] {
@@ -351,14 +319,15 @@ func (s *Session) Apply(m Message, now int64) error {
 		}
 	case *Decline: // either side, from any engaged state or Matched, unless it confirmed
 		// A side that confirmed cannot take it back: the other side's confirm
-		// may already be on its way, and Confirmed must not depend on order.
-		never = s.confirmed[side]
+		// may already be on its way. In canonical order a cancel signed after
+		// its side's confirm is void; one signed before ends the session.
+		never = s.confirmed[side] || s.afterOwnConfirm(side, e) || s.lateInMatched(e.CreatedAt)
 		if !never && (engaged || s.state == Matched) {
 			ok = true
 			s.state = Declined
 		}
 	case *Withdraw: // only the intent author, any non-terminal state, unless A confirmed
-		never = side != 0 || s.confirmed[0]
+		never = side != 0 || s.confirmed[0] || s.afterOwnConfirm(0, e) || s.lateInMatched(e.CreatedAt)
 		if ok = !never; ok {
 			s.state = Withdrawn
 		}
@@ -376,6 +345,11 @@ func (s *Session) Apply(m Message, now int64) error {
 	s.counts[side]++
 	return nil
 }
+
+// lateInMatched: in Matched, signed after the shared deadline (rule 9). Judged
+// by signed time, so an in-time confirm, decline or withdraw applies however
+// late it arrives, and a late one is void on every replica.
+func (s *Session) lateInMatched(at int64) bool { return s.state == Matched && at > s.Deadline() }
 
 // fieldsOK: every disclosed key is in the card's dictionary, neither sensitive
 // nor reveal-only, with a value that passes CheckValue (vacuous for an unknown

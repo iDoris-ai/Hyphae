@@ -143,7 +143,7 @@ func TestMatchedDeadlineSharedAndSignedConfirm(t *testing.T) {
 
 // A confirm signed by the deadline but delivered after it still applies, so a
 // side that confirmed in time is never left Confirmed on one replica only;
-// meanwhile StateAt reports Expired and other late messages are refused.
+// meanwhile StateAt reports Expired and late-signed messages are void.
 func TestInTimeConfirmAppliesLate(t *testing.T) {
 	h := newLongHarness(t)
 	h.ok(pkB, respond(), Responded)
@@ -157,7 +157,7 @@ func TestInTimeConfirmAppliesLate(t *testing.T) {
 	if h.s.StateAt(late) != Expired {
 		t.Fatal("StateAt past the deadline must be Expired")
 	}
-	if err := h.s.Apply(h.msg(pkB, late, declineMsg(`,"code":"timeout"`)), late); !errors.Is(err, ErrExpired) || h.s.State() != Matched {
+	if err := h.s.Apply(h.msg(pkB, late, declineMsg(`,"code":"timeout"`)), late); !errors.Is(err, ErrVoid) || h.s.State() != Matched {
 		t.Fatalf("late decline: %v, state %d", err, h.s.State())
 	}
 	// A's reveal (sent once A saw Confirmed) and a disclose that both arrive
