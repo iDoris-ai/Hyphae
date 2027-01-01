@@ -134,6 +134,9 @@ type ScenarioID struct {
 }
 
 // Lookup builds a fresh copy each call, so a caller cannot corrupt the dictionary.
+// A published (category, pv) dictionary is frozen: replicas and Replay of
+// stored logs judge messages by it, so any change to its fields, specs, enums
+// or rules needs a new pv (TestPublishedDictionariesFrozen pins them).
 func Lookup(category string, pv int) (*Scenario, bool) {
 	for _, mk := range scenarios {
 		if s := mk(); s.Category == category && s.PV == pv {

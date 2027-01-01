@@ -45,9 +45,11 @@ var (
 	// arrive or apply (Fold retries it after each success). Only these wait: anything before respond
 	// (Open), a disclose whose round is ahead (own round skipped, or the peer
 	// behind), a propose whose base is not yet known or the crossing base
-	// terms are missing, an accept of an unknown proposal, a confirm before
-	// Matched, a reveal before Confirmed. (A propose on an older chain link is
-	// "not yet" too, though in practice it never applies.)
+	// terms are missing, A's counter of its own current proposal (B's counter
+	// of the same base would turn it into a crossing A wins), an accept of an
+	// unknown proposal, a confirm before Matched, a reveal before Confirmed.
+	// (A propose on an older chain link is "not yet" too, though in practice
+	// it never applies.)
 	ErrRejected = errors.New("intent2: message not allowed now")
 	// ErrVoid is final, the same verdict on every replica (it depends only on
 	// the message, the card and messages that must precede it): never offer
@@ -56,14 +58,18 @@ var (
 	// a message over the cap (§3.5; honest play stays near 11 per side, so a
 	// sender that applies its own messages first never sends one); a second
 	// respond, or one from A; a disclose of a round already used; a respond or
-	// disclose with a field the dictionary refuses; a propose in Matched,
-	// while the proposer's accept of the current proposal stands (rule 4),
-	// twice in a row, over the cap, or with terms the dictionary refuses; a
-	// second accept of the current proposal; a confirm in Matched of another
-	// proposal, a second one, or signed after the Matched deadline (rule 9);
-	// a second reveal, or one with a field that is not reveal-only; a decline or withdraw by a side that confirmed or
-	// whose first confirm is canonically earlier (even one still waiting for
-	// Matched), or in Matched signed after the deadline; a withdraw by B.
+	// disclose with a field or ask key the dictionary refuses; a propose in
+	// Matched, while the proposer's accept of the current proposal stands
+	// (rule 4), by B twice in a row, over the cap, with terms the dictionary
+	// refuses, or with full terms once the chain moved past its opening
+	// proposal; a second accept of the current proposal; a confirm in Matched
+	// of another proposal, a second one, or signed after the Matched deadline
+	// (rule 9); a second reveal, or one with a field that is not reveal-only;
+	// a decline or withdraw by a side that confirmed or whose first confirm is
+	// canonically earlier (even one still waiting for Matched), or in Matched
+	// signed after the deadline; a withdraw by B. (A countering its own
+	// current proposal is not void but "not yet": B's counter of the same base
+	// makes it a crossing A wins.)
 	ErrVoid = errors.New("intent2: message is void")
 )
 
@@ -260,7 +266,7 @@ func (s *Session) Apply(m Message, now int64) error {
 	var ok, never bool // never: void (see ErrVoid), otherwise "not yet"
 	switch b := m.Body.(type) {
 	case *Respond: // only B, only once, only in Open, which never comes back
-		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields)
+		ok = side == 1 && s.state == Open && s.fieldsOK(b.Fields) && s.askOK(b.Ask)
 		never = !ok
 		if ok {
 			s.state = Responded // B's round 0
@@ -270,7 +276,7 @@ func (s *Session) Apply(m Message, now int64) error {
 		// Round n+1 needs both sides at round n. Not frozen by an accept, and
 		// still applied in Matched and Confirmed: a disclose crossing the other
 		// side's accept, or replayed late, must apply in every order.
-		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields)
+		never = b.Round <= s.round[side] || !s.fieldsOK(b.Fields) || !s.askOK(b.Ask)
 		if !never && (engaged || s.state == Matched || s.state == Confirmed) && b.Round <= MaxRound &&
 			b.Round == s.round[side]+1 && s.round[1-side] >= s.round[side] {
 			ok = true
@@ -372,6 +378,9 @@ func (s *Session) revealOK(fields map[string]any) bool {
 		return sp.RevealOnly && !sp.Sensitive && s.sc.CheckValue(k, v) == nil
 	})
 }
+
+// askOK: every ask key passes CheckAsk (vacuous for an unknown scenario).
+func (s *Session) askOK(keys []string) bool { return s.sc == nil || s.sc.CheckAsk(keys) == nil }
 
 // termsOK: every term key is term-usable in the dictionary, with a valid term
 // value (checkTermValue: a meal budget cap, a single trade method).
