@@ -58,10 +58,14 @@ func saveSession(sk nostr.SecretKey, f SessionFile, limit int) error {
 		// Each side's iid names a local record: the author's published one, or
 		// the responder's own, whose fields it may disclose. A reservation is
 		// not one yet.
-		if rec, ok := st.Records[f.IID]; !ok || rec.Reserved > 0 {
+		rec, ok := st.Records[f.IID]
+		if !ok || rec.Reserved > 0 {
 			return errors.New("intent store: session iid has no local record")
 		}
 		old, ok := st.Sessions[sessionName(key)]
+		if !ok && f.Side == 0 && rec.Withdrawn > 0 { // rechecked under the lock: a withdraw may have run since route
+			return errors.New("intent store: the intent was withdrawn")
+		}
 		peers := 0
 		for _, other := range st.Sessions {
 			if limit > 0 && !ok && other.IID == f.IID && other.Side == f.Side && liveSession(st, other) {

@@ -52,6 +52,9 @@ func publishCmd() *cli.Command {
 			// signed event (01 §3.4); a changed record needs withdraw + new iid.
 			var card *nostr.Event
 			if prev, err := LoadRecord(e.sk, rec.IID); err == nil && len(prev.Event) > 0 {
+				if prev.Withdrawn > 0 { // re-sending it would bring a withdrawn card back where the tombstone expired
+					return userErr(fmt.Errorf("iid %s was withdrawn; publish it with a new iid", rec.IID))
+				}
 				if !sameRecordJSON(prev.Record, raw) {
 					return userErr(fmt.Errorf("iid %s is already published with a different record; withdraw it and publish with a new iid", rec.IID))
 				}
@@ -101,6 +104,10 @@ func publishCmd() *cli.Command {
 				if err := SaveRecord(e.sk, raw, rawCard); err != nil {
 					return err
 				}
+			}
+			// Rechecked after the gate: a withdraw may have run while it waited.
+			if now, err := LoadRecord(e.sk, rec.IID); err == nil && now.Withdrawn > 0 {
+				return userErr(fmt.Errorf("iid %s was withdrawn; publish it with a new iid", rec.IID))
 			}
 			ok, err := publishFn(ctx, e.relays, *card)
 			if err != nil {
