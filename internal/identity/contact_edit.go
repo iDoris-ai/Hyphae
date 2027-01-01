@@ -130,14 +130,11 @@ var contactRenameCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to load keystore: %w", err)
 		}
-		ct, old, err := RenameContact(ks, target, newName)
+		data, err := RenameContactData(ks, target, newName)
 		if err != nil {
-			return contactEditError(err)
+			return err
 		}
-		logContactAction(ks, audit.ActionContactRenamed, map[string]any{"old": old, "nickname": ct.Nickname, "npub": ct.Npub})
-		common.Emit(jsonMode, map[string]string{
-			"old_nickname": old, "nickname": ct.Nickname, "npub": ct.Npub, "role": ct.Role.String(),
-		}, func() { fmt.Printf("✅ Renamed contact '%s' to '%s'\n", old, ct.Nickname) })
+		common.Emit(jsonMode, data, func() { fmt.Printf("✅ Renamed contact '%s' to '%s'\n", data["old_nickname"], data["nickname"]) })
 		return nil
 	},
 }
@@ -156,14 +153,72 @@ var contactRemoveCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to load keystore: %w", err)
 		}
-		removed, npub, err := RemoveContact(ks, target)
+		data, err := RemoveContactData(ks, target)
 		if err != nil {
-			return contactEditError(err)
+			return err
 		}
-		logContactAction(ks, audit.ActionContactRemoved, map[string]any{"removed": removed, "npub": npub})
-		common.Emit(jsonMode, map[string]any{"removed": removed, "npub": npub}, func() {
-			fmt.Printf("✅ Removed contact %s (chat history kept)\n", strings.Join(removed, ", "))
+		common.Emit(jsonMode, data, func() {
+			fmt.Printf("✅ Removed contact %s (chat history kept)\n", strings.Join(data["removed"].([]string), ", "))
 		})
 		return nil
 	},
+}
+
+// ContactView is one entry of `contact list --json`.
+type ContactView struct {
+	Nickname string `json:"nickname"`
+	Npub     string `json:"npub"`
+	Role     string `json:"role"`
+}
+
+// ContactViews is the `contact list --json` data.
+func ContactViews(ks *types.KeyStore) []ContactView {
+	out := make([]ContactView, 0, len(ks.Contacts))
+	for _, c := range ListContacts(ks) {
+		out = append(out, ContactView{Nickname: c.Nickname, Npub: c.Npub, Role: c.Role.String()})
+	}
+	return out
+}
+
+// ValidateContactInput checks the nickname and npub of `contact add`.
+func ValidateContactInput(nickname, npub string) error {
+	if nickname == "" || npub == "" {
+		return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--nickname and --npub are required"))
+	}
+	if _, err := common.ParsePublicKey(npub); err != nil {
+		return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--npub must be a valid public key"))
+	}
+	return nil
+}
+
+// AddContactData adds a validated contact and returns the `contact add` data.
+func AddContactData(ks *types.KeyStore, nickname, npub string, role types.Role) (map[string]string, error) {
+	if role != types.RoleHuman && role != types.RoleAgent {
+		return nil, common.NewExitError(common.ErrCodeUser, fmt.Errorf("invalid --role %q: must be %q or %q", role, types.RoleHuman, types.RoleAgent))
+	}
+	if err := AddContactWithRole(ks, nickname, npub, role); err != nil {
+		return nil, err
+	}
+	logContactAction(ks, audit.ActionContactAdded, map[string]any{"nickname": nickname, "npub": ks.Contacts[nickname].Npub})
+	return map[string]string{"nickname": nickname, "npub": ks.Contacts[nickname].Npub, "role": role.String()}, nil
+}
+
+// RenameContactData renames target and returns the `contact rename` data.
+func RenameContactData(ks *types.KeyStore, target, newName string) (map[string]string, error) {
+	ct, old, err := RenameContact(ks, target, newName)
+	if err != nil {
+		return nil, contactEditError(err)
+	}
+	logContactAction(ks, audit.ActionContactRenamed, map[string]any{"old": old, "nickname": ct.Nickname, "npub": ct.Npub})
+	return map[string]string{"old_nickname": old, "nickname": ct.Nickname, "npub": ct.Npub, "role": ct.Role.String()}, nil
+}
+
+// RemoveContactData removes target and returns the `contact remove` data.
+func RemoveContactData(ks *types.KeyStore, target string) (map[string]any, error) {
+	removed, npub, err := RemoveContact(ks, target)
+	if err != nil {
+		return nil, contactEditError(err)
+	}
+	logContactAction(ks, audit.ActionContactRemoved, map[string]any{"removed": removed, "npub": npub})
+	return map[string]any{"removed": removed, "npub": npub}, nil
 }

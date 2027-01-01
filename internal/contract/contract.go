@@ -14,12 +14,12 @@ import (
 
 // ContractVersion is "major.minor". Removing, renaming or changing the
 // semantics of a command, flag, error code or `hyphae contract` output key
-// bumps major; only ADDING a subcommand, flag or error code bumps minor. This is
-// a release policy for maintainers; no code enforces it.
-const ContractVersion = "1.4"
+// bumps major; only ADDING a subcommand, flag, error code or provides entry
+// bumps minor. This is a release policy for maintainers; no code enforces it.
+const ContractVersion = "1.6"
 
 // provides is the capability table; keep sorted.
-var provides = []string{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}
+var provides = []string{"message-in", "nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}
 
 type commandInfo struct {
 	Path  string   `json:"path"`
@@ -31,7 +31,8 @@ type errorCodeInfo struct {
 	Exit int    `json:"exit"`
 }
 
-type contractData struct {
+// Data is the `hyphae contract --json` data.
+type Data struct {
 	Name            string          `json:"name"`
 	ContractVersion string          `json:"contract_version"`
 	BinaryVersion   string          `json:"binary_version"`
@@ -46,7 +47,7 @@ var Cmd = &cli.Command{
 	Name:  "contract",
 	Usage: "Print the machine-readable component contract (commands, flags, error codes)",
 	Action: func(_ context.Context, c *cli.Command) error {
-		d := buildContract(c.Root())
+		d := Build(c.Root())
 		common.Emit(common.JSONMode(c), d, func() {
 			fmt.Printf("%s contract %s (binary %s)\n", d.Name, d.ContractVersion, d.BinaryVersion)
 			fmt.Printf("provides: %s\n", strings.Join(d.Provides, ", "))
@@ -62,13 +63,14 @@ var Cmd = &cli.Command{
 	},
 }
 
-func buildContract(root *cli.Command) contractData {
+// Build computes the contract of the command tree under root.
+func Build(root *cli.Command) Data {
 	codes := make([]errorCodeInfo, 0, len(common.StableErrorCodes))
 	for _, code := range common.StableErrorCodes {
 		codes = append(codes, errorCodeInfo{Code: code, Exit: common.ExitCodeFor(code)})
 	}
 	sort.Slice(codes, func(i, j int) bool { return codes[i].Code < codes[j].Code })
-	return contractData{
+	return Data{
 		Name: "hyphae-cli", ContractVersion: ContractVersion, BinaryVersion: root.Version,
 		Provides: provides, GlobalFlags: globalFlagNames(root), Commands: walk(root), ErrorCodes: codes,
 	}

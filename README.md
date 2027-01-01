@@ -120,7 +120,7 @@ Append `--json` to commands that support automation. In JSON mode, successful ou
 
 `hyphae contract --json` prints a machine-readable description of this binary for integrators such as Agent24: `name` (`hyphae-cli`), `contract_version`, `binary_version`, `provides` (capability ids), `global_flags` (root flags every subcommand accepts, such as `--json` and `--data-dir`), `commands` (every visible command path with its `--flag` names, generated from the live command tree, so new subcommands appear automatically) and `error_codes` (every stable error code with the exit code it maps to). Output is deterministic: the same binary prints byte-identical output.
 
-`contract_version` is `"major.minor"`. Removing, renaming or changing the semantics of a command, flag or error code bumps major; only adding a subcommand, flag or error code bumps minor. `binary_version` is `dev` until release builds stamp `-ldflags "-X main.version=..."`.
+`contract_version` is `"major.minor"`. Removing, renaming or changing the semantics of a command, flag or error code bumps major; only adding a subcommand, flag, error code or `provides` entry bumps minor. `binary_version` is `dev` until release builds stamp `-ldflags "-X main.version=..."`.
 
 ### Health check (`hyphae health`)
 
