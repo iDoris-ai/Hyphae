@@ -33,6 +33,10 @@ type vault struct {
 	closed   bool   // set at shutdown; no keystore access after it
 	pending  bool   // a first-start migration is pending: no keystore to unlock yet
 
+	// onIdentity, when set, hears the default identity's npub after every
+	// unlock or sync, and "" when the keystore locks. Called under mu.
+	onIdentity func(npub string)
+
 	status atomic.Pointer[lockStatus]
 }
 
@@ -136,12 +140,15 @@ func (v *vault) unlock(password string) (int, string, string) {
 
 func (v *vault) setUnlockedLocked(ks *types.KeyStore, password string) {
 	v.ks, v.password, v.reason = ks, password, ""
-	st := &lockStatus{}
+	st, npub := &lockStatus{}, ""
 	if id, ok := ks.Identities[ks.DefaultIdentity]; ok {
 		name := id.Nickname
-		st.identity = &name
+		st.identity, npub = &name, id.Npub
 	}
 	v.status.Store(st)
+	if v.onIdentity != nil {
+		v.onIdentity(npub)
+	}
 }
 
 // withUnlocked runs fn with the unlocked keystore under mu, or answers 423
@@ -182,6 +189,27 @@ func (v *vault) unlockedCopy(w http.ResponseWriter) (ks *types.KeyStore) {
 	return ks
 }
 
+// copyUnlocked syncs with the disk and returns a private copy of the
+// unlocked keystore, or nil while locked or closed. The sync locks the vault
+// (and stops the loops) when another process changed the password.
+func (v *vault) copyUnlocked() *types.KeyStore {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return nil
+	}
+	v.syncLocked()
+	if v.ks == nil {
+		return nil
+	}
+	disk, err := identity.LoadKeyStore()
+	if err != nil || !disk.StoreExists || !identity.KeyMatches(disk, v.ks) {
+		return nil
+	}
+	disk.MasterKey = v.ks.MasterKey
+	return disk
+}
+
 // withDisk runs fn under mu on the keystore read from disk, like the CLI:
 // writes that need no secret key (default identity, contacts) work while
 // locked. The keystore flock orders them with CLI writers.
@@ -220,6 +248,9 @@ func (v *vault) syncLocked() {
 			v.reason = "the keystore file was removed"
 		}
 		v.status.Store(&lockStatus{locked: true})
+		if v.onIdentity != nil {
+			v.onIdentity("")
+		}
 		return
 	}
 	disk.MasterKey = v.ks.MasterKey

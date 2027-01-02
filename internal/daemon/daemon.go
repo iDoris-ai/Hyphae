@@ -682,7 +682,8 @@ func watchOneRelayResult(
 			deferredReplies = append(deferredReplies, replyRequest{senderNpub: senderNpub, content: content})
 			replyMu.Unlock()
 		},
-		logf: logger.printf,
+		logf:        logger.printf,
+		hideContent: ctx.Value(noContentKey{}) != nil,
 	}, walk)
 	var completeErr error
 	if onComplete != nil {
@@ -710,6 +711,8 @@ type incomingReceiveHooks struct {
 	notify func(title, message string)
 	reply  func(senderNpub, content string)
 	logf   func(string, ...any)
+	// hideContent logs that a message arrived, without a preview of it.
+	hideContent bool
 	// classify applies the stranger rules; nil shows everything (tests).
 	classify func(senderNpub, eventID string) (storage.Receipt, error)
 }
@@ -892,7 +895,11 @@ func processIncomingEvent(
 	case contact.Request:
 		senderName = "陌生人请求 / stranger request: " + senderName
 	}
-	logf("\n📨 New message from %s: %s\n", senderName, common.TruncateString(content, 40))
+	if hooks.hideContent {
+		logf("\n📨 New message from %s\n", senderName)
+	} else {
+		logf("\n📨 New message from %s: %s\n", senderName, common.TruncateString(content, 40))
+	}
 	if useNotify && hooks.notify != nil {
 		hooks.notify("Hyphae - "+senderName, common.TruncateString(content, 100))
 	}
