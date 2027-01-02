@@ -661,7 +661,7 @@ func TestReloadAfterGateSeesEviction(t *testing.T) {
 	if _, err := reloadAfterGate(alice, key, shown, f.Log); err != nil {
 		t.Fatalf("unchanged session refused: %v", err)
 	}
-	added, evicted, err := appendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+2), []byte(resp), int64(now+4))
+	added, evicted, err := appendEvent(alice, key, mustMessage(t, bob, alice.Public(), resp, now+2), []byte(resp), int64(now+4), nil)
 	if err != nil || !added || !evicted {
 		t.Fatalf("evicting append: added=%v evicted=%v err=%v", added, evicted, err)
 	}

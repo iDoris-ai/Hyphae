@@ -162,21 +162,62 @@ func ListSessions(sk nostr.SecretKey) ([]SessionFile, error) {
 }
 
 // AppendEvent adds ev, an intent message between sk and the session's peer
-// (either direction), to the session log. plain must be exactly ev's decrypted
-// content and parse as a message for this session's intent. A repeated event
-// ID changes nothing. Every other verified event is kept, also one the session
-// refuses now: Replay folds the whole set, where it may count after all. On a
-// full log the canonically last event is dropped, and if that is ev the
-// append fails (see maxLog).
+// (either direction) as read from a relay, to the session log. plain must be
+// exactly ev's decrypted content and parse as a message for this session's
+// intent. A repeated event ID changes nothing, except that a pending entry of
+// mine is now known to be on a relay. Every other verified event is kept, also
+// one the session refuses now: Replay folds the whole set, where it may count
+// after all. On a full log the canonically last event is dropped, and if that
+// is ev the append fails (see maxLog).
 func AppendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) error {
-	_, _, err := appendEvent(sk, key, ev, plain, observedAt)
+	_, _, err := appendEvent(sk, key, ev, plain, observedAt, nil)
 	return err
 }
 
-// appendEvent is AppendEvent. added reports that ev is new to the log;
-// evicted that a full log dropped another entry to keep it, so the log no
-// longer holds every message seen.
-func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64) (added, evicted bool, err error) {
+// ErrSessionChanged and ErrWouldNotCount are AppendOwn's refusals: the session
+// moved since the caller decided, or the message would not count in it.
+var (
+	ErrSessionChanged = errors.New("intent store: the session changed meanwhile (another command or sync); nothing was sent, run `hyphae intent show` and try again")
+	ErrWouldNotCount  = errors.New("intent store: the session would not count this message (see `hyphae intent show`); nothing was sent")
+)
+
+// AppendOwn logs ev, my own message not yet published, as Pending. It runs
+// before any relay sees ev, under the store lock, and only if the decision
+// still holds: every message that counts in the stored log is in basis (the
+// AppliedIDs of the session the caller decided on), and ev counts in the fold
+// of the log plus ev. So a second local process acting on the same session
+// fails instead of sending, say, a confirm after my decline, and a crash after
+// publishing cannot leave a sent message out of my own fold (01 §3.3 rule 8).
+func AppendOwn(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, now int64, basis []string) error {
+	if basis == nil {
+		basis = []string{}
+	}
+	_, _, err := appendEvent(sk, key, ev, plain, now, basis)
+	return err
+}
+
+// MarkPublished clears Pending on my logged message id once a relay took it.
+func MarkPublished(sk nostr.SecretKey, key intent2.Key, id string) error {
+	return update(sk, func(st *identityState) error {
+		f, ok := st.Sessions[sessionName(key)]
+		if !ok {
+			return os.ErrNotExist
+		}
+		for i, ent := range f.Log {
+			if have, err := rawEventID(ent.Event); err == nil && have == id && ent.Pending {
+				f.Log[i].Pending = false
+				st.Sessions[sessionName(key)] = f
+				return nil
+			}
+		}
+		return errUnchanged
+	})
+}
+
+// appendEvent: basis nil appends a relay copy; otherwise see AppendOwn.
+// added reports that ev is new to the log; evicted that a full log dropped
+// another entry to keep it, so the log no longer holds every message seen.
+func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []byte, observedAt int64, basis []string) (added, evicted bool, err error) {
 	if observedAt <= 0 {
 		return false, false, errors.New("intent store: observed_at must be positive")
 	}
@@ -190,7 +231,7 @@ func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 	if err != nil {
 		return false, false, err
 	}
-	ent := LogEntry{Event: raw, Plain: append(json.RawMessage(nil), plain...), ObservedAt: observedAt}
+	ent := LogEntry{Event: raw, Plain: append(json.RawMessage(nil), plain...), ObservedAt: observedAt, Pending: basis != nil}
 	if msg, err := storedMessage(ent); err != nil || msg.Ref != key.Intent {
 		return false, false, errors.New("intent store: plain body is not a message for this intent")
 	}
@@ -219,9 +260,28 @@ func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 		if got, err := crypto.DecryptMessage(ev.Content, sk, otherPK); err != nil || got != string(plain) {
 			return errors.New("intent store: plain body is not this event's content")
 		}
-		for _, old := range f.Log {
+		for i, old := range f.Log {
 			if have, err := rawEventID(old.Event); err == nil && have == ev.ID.Hex() {
-				return errUnchanged
+				if !old.Pending || basis != nil {
+					return errUnchanged
+				}
+				f.Log[i].Pending = false // a relay has it
+				st.Sessions[sessionName(key)] = f
+				return nil
+			}
+		}
+		if basis != nil {
+			if author != me {
+				return errors.New("intent store: AppendOwn takes only my own messages")
+			}
+			s, err := Replay(f, observedAt)
+			if err != nil {
+				return err
+			}
+			for _, id := range s.AppliedIDs() {
+				if !slices.Contains(basis, id) {
+					return ErrSessionChanged
+				}
 			}
 		}
 		f.Log = append(f.Log, ent) // arrival order: sync reports the new tail
@@ -235,11 +295,18 @@ func appendEvent(sk nostr.SecretKey, key intent2.Key, ev nostr.Event, plain []by
 			}
 		}
 		if n > maxLog {
-			if last == len(f.Log)-1 {
+			if last == len(f.Log)-1 || f.Log[last].Pending { // never drop a message only this log holds
 				return errors.New("intent store: session log is full")
 			}
 			f.Log = slices.Delete(f.Log, last, last+1)
 			evicted = true
+		}
+		if basis != nil {
+			if s, err := Replay(f, observedAt); err != nil {
+				return err
+			} else if !slices.Contains(s.AppliedIDs(), ev.ID.Hex()) {
+				return ErrWouldNotCount
+			}
 		}
 		st.Sessions[sessionName(key)] = f
 		added = true

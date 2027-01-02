@@ -193,6 +193,16 @@ func (s *Session) Revealed(side int) map[string]any {
 	return cloneFields(s.revealed[side])
 }
 
+// AppliedIDs lists the event IDs of every message that counts now, the intent
+// included, in no particular order.
+func (s *Session) AppliedIDs() []string {
+	out := make([]string, 0, len(s.applied))
+	for id := range s.applied {
+		out = append(out, id)
+	}
+	return out
+}
+
 // Confirmed reports whether side confirmed the match; Counts returns how many
 // protocol messages side applied (not the intent).
 func (s *Session) Confirmed(side int) bool { return side >= 0 && side <= 1 && s.confirmed[side] }

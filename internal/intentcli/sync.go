@@ -61,7 +61,7 @@ func syncCmd() *cli.Command {
 					var key intent2.Key
 					if key, err = e.route(msg, other, ev.PubKey.Hex() == e.meHex); err == nil {
 						var added, evicted bool
-						if added, evicted, err = appendEvent(e.sk, key, ev, opened.Content, now); err == nil {
+						if added, evicted, err = appendEvent(e.sk, key, ev, opened.Content, now, nil); err == nil {
 							if added {
 								touched[key] = append(touched[key], msg.Type)
 							}
