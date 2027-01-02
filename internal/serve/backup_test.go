@@ -91,6 +91,11 @@ func TestIdentityExportEndpoint(t *testing.T) {
 
 // Concurrent imports and exports all succeed and every import lands.
 func TestBackupEndpointsConcurrent(t *testing.T) {
+	// The eight requests queue for the one scrypt slot; on a slow CI runner
+	// the last can wait past the 10 s kdfWait. The test is about every request
+	// landing, not about the wait limit (TestBackupKDFBusyAndPasswordLimit).
+	defer func(d time.Duration) { kdfWait = d }(kdfWait)
+	kdfWait = 5 * time.Minute
 	h, _ := unlockedHandler(t)
 	var wg sync.WaitGroup
 	errs := make(chan string, 8)
