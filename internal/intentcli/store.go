@@ -25,9 +25,10 @@ import (
 
 // RecordFile is a local intent record and the card event that published it.
 type RecordFile struct {
-	IID    string
-	Record json.RawMessage
-	Event  json.RawMessage
+	IID       string
+	Record    json.RawMessage
+	Event     json.RawMessage
+	Withdrawn int64 // when withdraw took the card down; 0 while it is up
 }
 
 // Records, the event-ID index, and sessions share one file per identity so a
@@ -39,9 +40,10 @@ type identityState struct {
 }
 
 type recordDisk struct {
-	Record   json.RawMessage `json:"record"`
-	Event    json.RawMessage `json:"event,omitempty"`
-	Reserved int64           `json:"reserved,omitempty"` // ReserveIID time, until the card is saved
+	Record    json.RawMessage `json:"record"`
+	Event     json.RawMessage `json:"event,omitempty"`
+	Reserved  int64           `json:"reserved,omitempty"`  // ReserveIID time, until the card is saved
+	Withdrawn int64           `json:"withdrawn,omitempty"` // MarkWithdrawn time
 }
 
 // stateLoc is where one identity's state lives and the AES-256-GCM key that
@@ -194,10 +196,27 @@ func LoadRecord(sk nostr.SecretKey, iid string) (RecordFile, error) {
 		if !ok {
 			return os.ErrNotExist
 		}
-		out = RecordFile{iid, disk.Record, disk.Event}
+		out = RecordFile{iid, disk.Record, disk.Event, disk.Withdrawn}
 		return nil
 	})
 	return out, err
+}
+
+// MarkWithdrawn records that my published card for iid was withdrawn (01
+// §3.4): no new session opens for it and publish never re-sends it.
+func MarkWithdrawn(sk nostr.SecretKey, iid string, at int64) error {
+	return update(sk, func(st *identityState) error {
+		disk, ok := st.Records[iid]
+		if !ok || len(disk.Event) == 0 {
+			return os.ErrNotExist
+		}
+		if disk.Withdrawn > 0 {
+			return errUnchanged
+		}
+		disk.Withdrawn = at
+		st.Records[iid] = disk
+		return nil
+	})
 }
 
 // ListRecords returns saved records ordered by iid.
@@ -205,7 +224,7 @@ func ListRecords(sk nostr.SecretKey) ([]RecordFile, error) {
 	var out []RecordFile
 	err := view(sk, func(st *identityState) error {
 		for iid, disk := range st.Records {
-			out = append(out, RecordFile{iid, disk.Record, disk.Event})
+			out = append(out, RecordFile{iid, disk.Record, disk.Event, disk.Withdrawn})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].IID < out[j].IID })
 		return nil
@@ -418,7 +437,7 @@ type SessionFile struct {
 	Log              []LogEntry      `json:"log"`
 	RevealedSent     bool            `json:"revealed_sent"`
 	// Consent is what the person was shown at a human-gated accept
-	// (consentSnapshot); only SaveConsent writes it.
+	// (consentSnapshot); only SaveConsent writes it, after that accept was sent.
 	Consent json.RawMessage `json:"consent,omitempty"`
 }
 

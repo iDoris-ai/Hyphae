@@ -23,32 +23,49 @@ type memberEntry struct {
 	IsCreator bool   `json:"is_creator"`
 }
 
+type groupsView struct {
+	Groups []groupListEntry `json:"groups"`
+}
+
+type membersView struct {
+	Members []memberEntry `json:"members"`
+}
+
 var listCmd = &cli.Command{
 	Name:  "list",
 	Usage: "List the groups this identity belongs to",
 	Flags: localIdentityFlags(),
 	Action: func(ctx context.Context, c *cli.Command) error {
-		session, err := openSession(c)
+		view, err := List(cliKeys(c), c.String("identity"))
 		if err != nil {
 			return err
 		}
-		defer session.db.Close()
-		groups, err := session.store.ListGroups(session.me)
-		if err != nil {
-			return err
-		}
-		entries := make([]groupListEntry, 0, len(groups))
-		for _, g := range groups {
-			entries = append(entries, groupListEntry{GroupID: g.ID, Name: g.Name, State: string(g.State),
-				Creator: g.Creator, Members: append([]string{}, g.Roster...), UpdatedAt: g.UpdatedAt})
-		}
-		common.Emit(common.JSONMode(c), map[string]any{"groups": entries}, func() {
-			for _, e := range entries {
+		common.Emit(common.JSONMode(c), view, func() {
+			for _, e := range view.Groups {
 				fmt.Printf("%s %s %s\n", e.GroupID, e.State, e.Name)
 			}
 		})
 		return nil
 	},
+}
+
+// List is `groupchat list`: the groups nickname belongs to.
+func List(load KeyLoader, nickname string) (groupsView, error) {
+	session, err := openSessionAs(load, nickname, false)
+	if err != nil {
+		return groupsView{}, err
+	}
+	defer session.db.Close()
+	groups, err := session.store.ListGroups(session.me)
+	if err != nil {
+		return groupsView{}, err
+	}
+	entries := make([]groupListEntry, 0, len(groups))
+	for _, g := range groups {
+		entries = append(entries, groupListEntry{GroupID: g.ID, Name: g.Name, State: string(g.State),
+			Creator: g.Creator, Members: append([]string{}, g.Roster...), UpdatedAt: g.UpdatedAt})
+	}
+	return groupsView{entries}, nil
 }
 
 var membersCmd = &cli.Command{
@@ -58,25 +75,34 @@ var membersCmd = &cli.Command{
 		&cli.StringFlag{Name: "group-id", Required: true, Usage: "Group id"},
 	}, localIdentityFlags()...),
 	Action: func(ctx context.Context, c *cli.Command) error {
-		if err := requireGroupID(c.String("group-id")); err != nil {
-			return err
-		}
-		session, err := openSession(c)
+		view, err := Members(cliKeys(c), c.String("identity"), c.String("group-id"))
 		if err != nil {
 			return err
 		}
-		defer session.db.Close()
-		members, err := session.store.listMembers(session.me, c.String("group-id"))
-		if err != nil {
-			return userInputError(err)
-		}
-		common.Emit(common.JSONMode(c), map[string]any{"members": members}, func() {
-			for _, m := range members {
+		common.Emit(common.JSONMode(c), view, func() {
+			for _, m := range view.Members {
 				fmt.Println(m.Npub, m.State)
 			}
 		})
 		return nil
 	},
+}
+
+// Members is `groupchat members`: one group's members, creator first.
+func Members(load KeyLoader, nickname, groupID string) (membersView, error) {
+	if err := requireGroupID(groupID); err != nil {
+		return membersView{}, err
+	}
+	session, err := openSessionAs(load, nickname, false)
+	if err != nil {
+		return membersView{}, err
+	}
+	defer session.db.Close()
+	members, err := session.store.listMembers(session.me, groupID)
+	if err != nil {
+		return membersView{}, userInputError(err)
+	}
+	return membersView{members}, nil
 }
 
 // MemberEntry is one row of a group's member list.
