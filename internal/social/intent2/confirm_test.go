@@ -103,7 +103,7 @@ func TestBuildConfirmation(t *testing.T) {
 	if fc.ExpiresAt != t0+3600 {
 		t.Fatalf("expires_at: %d", fc.ExpiresAt)
 	}
-	if fc.Peer.Key != pkB || fc.Peer.Score.N != 9 || fc.Peer.Score.Avg != 46 || !fc.Peer.Chain {
+	if fc.Peer.Key != pkB || fc.Peer.Score.N != 9 || fc.Peer.Score.Avg != 46 || fc.Peer.Chain == nil || !*fc.Peer.Chain {
 		t.Fatalf("peer: %+v", fc.Peer)
 	}
 	if len(fc.Effects) == 0 || len(fc.Outside) != 2 {
@@ -570,5 +570,36 @@ func TestConfirmRound5(t *testing.T) {
 	in.Record.Offer["contact"] = FieldDesc{Val: "微信 jason_sh‮", Tier: "match_only", Reveal: "confirmed", Src: "said"}
 	if err := CheckAnswer(fc, Answer{Choice: "confirm", Proposal: tradeProp}, in); !errors.Is(err, ErrStaleProposal) {
 		t.Fatalf("hidden reveal change: %v", err)
+	}
+}
+
+// The meal confirmation promises only what the trial does (03: no group), a
+// chain nobody checked is left out of peer, and the trial-only warnings say
+// what this device does not know rather than claiming the opposite.
+func TestConfirmationClaimsOnlyWhatTheTrialKnows(t *testing.T) {
+	meal := mustScenario("meal")
+	rec := &Record{Category: "meal", PV: 1, ExpiresAt: t0 + 3600}
+	peer := PeerInfo{Key: pkB, Relation: "stranger"} // what the trial knows: no chain, score or meeting record
+	fc := BuildConfirmation(ConfirmInput{Scenario: meal, Record: rec, Session: mealSession(t, "aa"),
+		MySide: 1, Peer: peer, IntentID: intentID, Now: t0, Loc: cst})
+	if !slices.Equal(fc.Effects, []string{"与对方互加为 Hyphae 好友"}) {
+		t.Fatalf("meal effects: %v", fc.Effects)
+	}
+	b, err := json.Marshal(fc.Peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"chain"`) {
+		t.Fatalf("unknown chain is in peer: %s", b)
+	}
+	msgs := map[string]string{}
+	for _, w := range fc.Warnings {
+		msgs[w.Code] = w.Msg
+	}
+	if msgs["first_meet"] != "本机没有你们见过面的记录。" || msgs["new_identity"] != "本机没有对方 7 天以前的记录，也查不到对方的评价。" {
+		t.Fatalf("warnings: %v", msgs)
+	}
+	if warnMsg["age_unverified"] != "对方的成年身份没有经过第三方背书核验，只是自述。" || warnMsg["no_history"] != "查不到对方的评价记录。" {
+		t.Fatalf("date warnings: %q %q", warnMsg["age_unverified"], warnMsg["no_history"])
 	}
 }

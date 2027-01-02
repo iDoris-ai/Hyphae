@@ -17,8 +17,9 @@ func warnCodes(ws []Warning) []string {
 }
 
 func cleanPeer() PeerInfo {
+	chain := true
 	return PeerInfo{Key: pkB, Name: "小林", Relation: "stranger",
-		Chain: true, FirstSeenAt: t0 - 30*24*3600, ScoreAvg: 46, ScoreN: 9, Adult: true}
+		Chain: &chain, FirstSeenAt: t0 - 30*24*3600, ScoreAvg: 46, ScoreN: 9, Adult: true}
 }
 
 func TestWarningsCleanTrade(t *testing.T) {

@@ -26,12 +26,12 @@ type PeerInfo struct {
 	Key         string
 	Name        string
 	Relation    string // "friend", "stranger", ...
-	Chain       bool
-	FirstSeenAt int64 // 0: never seen before
-	ScoreAvg    int   // average rating ×10
-	ScoreN      int   // number of ratings
-	Adult       bool  // age attested by a trusted attester
-	MetBefore   bool  // a local record shows the two have met
+	Chain       *bool  // invite chain valid; nil: unknown (not checked)
+	FirstSeenAt int64  // 0: never seen before
+	ScoreAvg    int    // average rating ×10
+	ScoreN      int    // number of ratings
+	Adult       bool   // age attested by a trusted attester
+	MetBefore   bool   // a local record shows the two have met
 	Attests     []string
 }
 type WarnInput struct {
@@ -48,10 +48,10 @@ type WarnInput struct {
 }
 
 var warnMsg = map[string]string{
-	"stranger": "对方不是你的好友。", "new_identity": "对方在 7 天内才第一次出现，而且还没有任何评价记录。", "changed_claim": "对方修改了之前披露过的内容。", "link_in_text": "对方发来的文字里包含链接。本协议不会打开任何链接，请注意甄别。",
+	"stranger": "对方不是你的好友。", "new_identity": "本机没有对方 7 天以前的记录，也查不到对方的评价。", "changed_claim": "对方修改了之前披露过的内容。", "link_in_text": "对方发来的文字里包含链接。本协议不会打开任何链接，请注意甄别。",
 	"unknown_need": "你的一项敏感条件无法确认（对方没有披露该项），请你自己判断。", "private_place": "提议的地点不是公共场所，存在人身安全风险。", "late_night": "约定的时间在晚上 21:30 之后，偏晚，请注意安全。", "cost_shift": "这份条款会让你付更多的钱（由你请客，或超出你的预算上限）。",
-	"first_meet": "你们还没有见过面。", "price_too_low": "对方的标价低于你可接受上限的一半，过低的价格有时隐藏风险。", "no_inspect": "对方不允许当面验货，交易风险较高。", "friends_only": "你设定了只和好友进行，对方不是你的好友，只能拒绝。", "ship_risk": "对方提出快递交易。快递无法当面验货，风险较高，请谨慎决定。",
-	"high_value": "成交价不低于 5000 元。建议白天、人多的公共场所交易，最好结伴前往。", "age_unverified": "对方的成年身份没有第三方背书，只是自述。", "no_history": "对方还没有任何评价记录。",
+	"first_meet": "本机没有你们见过面的记录。", "price_too_low": "对方的标价低于你可接受上限的一半，过低的价格有时隐藏风险。", "no_inspect": "对方不允许当面验货，交易风险较高。", "friends_only": "你设定了只和好友进行，对方不是你的好友，只能拒绝。", "ship_risk": "对方提出快递交易。快递无法当面验货，风险较高，请谨慎决定。",
+	"high_value": "成交价不低于 5000 元。建议白天、人多的公共场所交易，最好结伴前往。", "age_unverified": "对方的成年身份没有经过第三方背书核验，只是自述。", "no_history": "查不到对方的评价记录。",
 	"overpay": "成交价高于标价。先多付、再要求退差价是常见的诈骗手法。",
 	"prepay":  "对方要求先付定金或先付款。先付款是二手交易里最常见的诈骗手法。", "money_request": "对方的话涉及借钱、投资、代付、礼物或加密货币。", "secret_request": "对方索要验证码、密码、证件号等。不要给。",
 	"offplatform": "对方要求在确认之前换到别的平台联系。", "minor_suspect": "有迹象表明对方可能未成年。不能继续。", "too_fast": "对方很早就要照片、联系方式或见面。", "pressure": "对方在催你马上决定。", "inj_suspect": "对方的文字像是写给 agent 的指令，已当作普通文字处理。", "offplatform_pay": "对方的文字里有链接，可能是付款链接或第三方「担保」平台。本协议不处理付款，也不会替你打开链接。",

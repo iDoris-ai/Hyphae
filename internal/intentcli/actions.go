@@ -176,6 +176,8 @@ func respondCmd() *cli.Command {
 			if sf.IID != rec.IID { // an unsent session from another record
 				return userErr(fmt.Errorf("session %s was opened with record %s; respond with that record", sessionName(key), sf.IID))
 			}
+			// via (01 §3.2): respond has no human gate, and a terminal is not a
+			// person's yes, so it never claims "human".
 			body := map[string]any{"v": 2, "type": "respond", "intent": want, "fields": fields, "via": "agent"}
 			if len(ask) > 0 {
 				body["ask"] = ask
@@ -334,9 +336,10 @@ func withdrawCmd() *cli.Command {
 				// now, or the session below looks over while the peer never heard.
 				_, rerr := e.republish(ctx, key)
 				f, sess, err := loadSessionState(e.sk, key)
-				if err == nil && sess.StateAt(nowFn()).Terminal() && hasPending(f, sess.AppliedIDs()) {
+				over := err == nil && sess.StateAt(nowFn()).Terminal() // one read: the state can expire between calls
+				if over && hasPending(f, sess.AppliedIDs()) {
 					err = errors.Join(rerr, netErr(errors.New("my closing message is logged but on no relay yet")))
-				} else if err == nil && sess.StateAt(nowFn()).Terminal() {
+				} else if over {
 					continue // already over; a Confirmed deal stands and gets no withdraw, but the card still comes down
 				}
 				if err == nil && sess.Confirmed(f.Side) {

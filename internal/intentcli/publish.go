@@ -66,7 +66,7 @@ func publishCmd() *cli.Command {
 				return err
 			}
 			body := CardBody(rec) // the store's projection, so SaveRecord's check matches
-			body["via"] = "agent"
+			body["via"] = "human" // sent only after the person's `yes` at the terminal below (01 §3.2)
 			// HUMAN GATE (decision 6): publish needs a person at the terminal.
 			if _, err := humanGate(showPublishGate(rec, body), nil); err != nil {
 				return err
