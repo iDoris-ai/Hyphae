@@ -262,6 +262,45 @@ func (s *MessageStore) GetInbox(userNpub string, limit int) ([]types.StoredMessa
 	return s.scanMessages(rows)
 }
 
+// SeqMessage is an inbox message with its local sequence number.
+type SeqMessage struct {
+	Seq int64 `json:"seq"`
+	types.StoredMessage
+}
+
+// GetInboxAfter returns up to limit messages for userNpub with a sequence
+// number above after, in sequence order. The sequence number is the rowid:
+// SQLite gives each new row max(rowid)+1 under the database write lock, so it
+// grows in commit order, an upsert keeps it and it survives restarts. It could
+// repeat only if the newest row were deleted or the table vacuumed, and hyphae
+// does neither.
+func (s *MessageStore) GetInboxAfter(userNpub string, after int64, limit int) ([]SeqMessage, error) {
+	rows, err := s.db.Query(`
+		SELECT rowid, id, sender_npub, recipient_npub, content, plaintext,
+		       created_at, received_at, is_encrypted, is_incoming, relay
+		FROM messages
+		WHERE recipient_npub = ? AND rowid > ?
+		ORDER BY rowid
+		LIMIT ?`, userNpub, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query inbox: %w", err)
+	}
+	defer rows.Close()
+	messages := []SeqMessage{}
+	for rows.Next() {
+		var m SeqMessage
+		if err := rows.Scan(&m.Seq, &m.ID, &m.SenderNpub, &m.RecipientNpub, &m.Content, &m.Plaintext,
+			&m.CreatedAt, &m.ReceivedAt, &m.IsEncrypted, &m.IsIncoming, &m.Relay); err != nil {
+			return nil, fmt.Errorf("failed to scan message: %w", err)
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows error: %w", err)
+	}
+	return messages, nil
+}
+
 // GetReceivedCount returns the total received message count for a user
 func (s *MessageStore) GetReceivedCount(userNpub string) (int, error) {
 	var count int

@@ -51,28 +51,9 @@ var HistoryCmd = &cli.Command{
 					return err
 				}
 
-				myIdentity, err := identity.GetIdentity(ks, c.String("as"))
+				messages, err := ConversationData(ks, c.String("as"), c.String("with"), int(c.Int("limit")))
 				if err != nil {
 					return err
-				}
-
-				recipientNpub, err := identity.ResolveRecipient(ks, c.String("with"))
-				if err != nil {
-					return common.NewExitError(common.ErrCodeUser, err)
-				}
-
-				store, err := GetStore()
-				if err != nil {
-					return err
-				}
-
-				messages, err := store.GetConversation(myIdentity.Npub, recipientNpub, int(c.Int("limit")))
-				if err != nil {
-					return err
-				}
-
-				if messages == nil {
-					messages = []types.StoredMessage{}
 				}
 
 				common.Emit(common.JSONMode(c), messages, func() {
@@ -301,4 +282,29 @@ var HistoryCmd = &cli.Command{
 			},
 		},
 	},
+}
+
+// ConversationData is the data of `history conversation --json`: messages
+// between identity as (the default when empty) and with, newest first.
+func ConversationData(ks *types.KeyStore, as, with string, limit int) ([]types.StoredMessage, error) {
+	myIdentity, err := identity.GetIdentity(ks, as)
+	if err != nil {
+		return nil, err
+	}
+	recipientNpub, err := identity.ResolveRecipient(ks, with)
+	if err != nil {
+		return nil, common.NewExitError(common.ErrCodeUser, err)
+	}
+	store, err := GetStore()
+	if err != nil {
+		return nil, err
+	}
+	messages, err := store.GetConversation(myIdentity.Npub, recipientNpub, limit)
+	if err != nil {
+		return nil, err
+	}
+	if messages == nil {
+		messages = []types.StoredMessage{}
+	}
+	return messages, nil
 }

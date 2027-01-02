@@ -182,11 +182,13 @@ func (h *handler) routes() map[string]map[string]http.HandlerFunc {
 		"/v1/unlock":                       {"POST": h.unlock},
 		"/v1/identities":                   {"GET": h.identityList, "POST": h.identityCreate},
 		"/v1/identities/default":           {"POST": h.identityUse},
+		"/v1/contacts":                     {"GET": h.contactList, "POST": h.contactAdd},
+		"/v1/contacts/{name}":              {"PATCH": h.contactRename, "DELETE": h.contactRemove},
+		"/v1/inbox":                        {"GET": h.inbox},
+		"/v1/history/conversation":         {"GET": h.conversation},
 		"/v1/identities/import":            {"POST": h.identityImport},
 		"/v1/identities/import-legacy":     {"POST": h.identityImportLegacy},
 		"/v1/identities/{nickname}/export": {"POST": h.identityExport},
-		"/v1/contacts":                     {"GET": h.contactList, "POST": h.contactAdd},
-		"/v1/contacts/{name}":              {"PATCH": h.contactRename, "DELETE": h.contactRemove},
 
 		// groups.go
 		"/v1/groups":                     {"GET": h.groupList, "POST": h.groupCreate},
