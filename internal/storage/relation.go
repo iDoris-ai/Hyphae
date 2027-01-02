@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS stranger_initiation (
 	at            INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stranger_initiation_identity ON stranger_initiation(identity_npub, at);
+CREATE TABLE IF NOT EXISTS intent_initiation (
+	identity_npub TEXT NOT NULL,
+	session       TEXT NOT NULL,
+	peer_npub     TEXT NOT NULL,
+	at            INTEGER NOT NULL,
+	PRIMARY KEY (identity_npub, session)
+);
 CREATE TABLE IF NOT EXISTS receive_disposition (
 	identity_npub TEXT NOT NULL,
 	event_id      TEXT NOT NULL,
@@ -235,6 +242,52 @@ func (s *RelationStore) ReserveSend(identity, peer string, isContact bool, now i
 		}
 	}
 	return d, tx.commit()
+}
+
+// ReserveInitiation counts one intent session that identity opens with peer
+// against the same daily stranger quota as ReserveSend (README decision 4,
+// docs/intent-protocol/01 §4.6), and records it before returning. Friends and
+// contacts are exempt; a blocked peer is refused. A session already counted
+// is never counted again, so retrying the same session is free.
+func (s *RelationStore) ReserveInitiation(identity, peer, session string, isContact bool, now int64) error {
+	tx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer tx.rollback()
+	p, err := load(tx.conn, identity, peer)
+	if err != nil {
+		return err
+	}
+	switch effective(p.Relation, isContact).State {
+	case contact.Friend:
+		return nil
+	case contact.Blocked:
+		return contact.ErrPeerBlocked
+	}
+	ctx := context.Background()
+	var seen int
+	err = tx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM intent_initiation WHERE identity_npub = ? AND session = ?`,
+		identity, session).Scan(&seen)
+	if err != nil || seen > 0 {
+		return err
+	}
+	inits, err := tx.initiations(identity, now)
+	if err != nil {
+		return err
+	}
+	if q := contact.QuotaAt(inits, now); q.Remaining == 0 {
+		return &contact.DailyLimitError{Used: q.Used, ResetsAt: q.ResetsAt}
+	}
+	if _, err := tx.conn.ExecContext(ctx, `INSERT INTO stranger_initiation (identity_npub, peer_npub, at) VALUES (?, ?, ?)`,
+		identity, peer, now); err != nil {
+		return fmt.Errorf("record initiation: %w", err)
+	}
+	if _, err := tx.conn.ExecContext(ctx, `INSERT INTO intent_initiation (identity_npub, session, peer_npub, at) VALUES (?, ?, ?, ?)`,
+		identity, session, peer, now); err != nil {
+		return fmt.Errorf("record intent session: %w", err)
+	}
+	return tx.commit()
 }
 
 // Update applies fn to the stored relation (zero value if none) inside one

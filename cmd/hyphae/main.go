@@ -13,6 +13,7 @@ import (
 	"github.com/iDoris-ai/hyphae/internal/groupchat"
 	"github.com/iDoris-ai/hyphae/internal/health"
 	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/internal/intentcli"
 	"github.com/iDoris-ai/hyphae/internal/messaging"
 	"github.com/iDoris-ai/hyphae/internal/nostr"
 	"github.com/iDoris-ai/hyphae/internal/profile"
@@ -83,6 +84,7 @@ func main() {
 			// Agent Profile
 			profile.ProfileCmd,
 			friend.Cmd,
+			intentcli.Cmd,
 			health.Cmd,
 			// TUI
 			tui.TUICmd,
