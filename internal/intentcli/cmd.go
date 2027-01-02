@@ -9,6 +9,7 @@ import (
 
 	"github.com/iDoris-ai/hyphae/internal/common"
 	"github.com/iDoris-ai/hyphae/internal/identity"
+	"github.com/iDoris-ai/hyphae/pkg/types"
 )
 
 // Cmd is the `hyphae intent` command group. EXPERIMENTAL: the intent protocol
@@ -49,6 +50,7 @@ type env struct {
 	skHex    string
 	sk       nostr.SecretKey // the store key; zero when the command needs no secret
 	relays   []string
+	ks       *types.KeyStore
 }
 
 func openEnv(c *cli.Command) (*env, error) { return openEnvWith(c, true) }
@@ -89,7 +91,7 @@ func openEnvWith(c *cli.Command, needSecret bool) (*env, error) {
 	} else {
 		gateOut = os.Stdout
 	}
-	return &env{jsonMode: jsonMode, meHex: pk.Hex(), skHex: skHex, sk: skKey, relays: relays}, nil
+	return &env{jsonMode: jsonMode, meHex: pk.Hex(), skHex: skHex, sk: skKey, relays: relays, ks: ks}, nil
 }
 
 func userErr(err error) error { return common.NewExitError(common.ErrCodeUser, err) }
