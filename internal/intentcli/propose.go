@@ -2,6 +2,7 @@ package intentcli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -101,8 +102,9 @@ func proposeCmd() *cli.Command {
 			}
 			// HUMAN GATE before anything is sent: with --accept it is the accept
 			// gate (which also shows over_limit), else the over_limit gate.
+			var consent json.RawMessage
 			if c.Bool("accept") {
-				if err := e.acceptGate(rec, f, sess, key.Intent, "", full, over, why); err != nil {
+				if consent, err = e.acceptGate(rec, f, sess, key.Intent, "", full, over, why); err != nil {
 					return err
 				}
 			} else if len(over) > 0 || why != "" {
@@ -125,9 +127,13 @@ func proposeCmd() *cli.Command {
 				}
 				out["accept"] = aid
 				out["accept_relays_ok"] = aok
+				e.saveConsentAfterSend(key, consent, out)
 			}
 			common.Emit(e.jsonMode, out, func() {
 				fmt.Printf("proposed in session %s, message %s, terms %s\n", sessionName(key), id, mustJSON(full))
+				if w, ok := out["warning"]; ok {
+					fmt.Println("warning:", w)
+				}
 			})
 			return nil
 		},
@@ -163,7 +169,8 @@ func acceptCmd() *cli.Command {
 			if terr != nil {
 				return userErr(terr)
 			}
-			if err := e.acceptGate(rec, f, sess, key.Intent, curID, terms, over, ""); err != nil {
+			consent, err := e.acceptGate(rec, f, sess, key.Intent, curID, terms, over, "")
+			if err != nil {
 				return err
 			}
 			if sess, err = reloadAfterGate(e.sk, key, sess, f.Log); err != nil {
@@ -178,8 +185,12 @@ func acceptCmd() *cli.Command {
 				return err
 			}
 			out := map[string]any{"session": sessionName(key), "message": id, "relays_ok": ok}
+			e.saveConsentAfterSend(key, consent, out)
 			common.Emit(e.jsonMode, out, func() {
 				fmt.Printf("accepted in session %s, message %s\n", sessionName(key), id)
+				if w, ok := out["warning"]; ok {
+					fmt.Println("warning:", w)
+				}
 			})
 			return nil
 		},
@@ -191,14 +202,17 @@ func acceptCmd() *cli.Command {
 // needs, or a block warning exists. It asks the person (final confirmation
 // plus any over_limit keys) when mandate.auto does not cover accept, a danger
 // warning or an unknown need exists, terms are over limits, or why is set.
-func (e *env) acceptGate(rec *intent2.Record, f SessionFile, sess *intent2.Session, intentID, propID string, terms map[string]any, over []string, why string) error {
+// After a yes it returns the consent snapshot of what was shown; the caller
+// saves it only once the accept is sent (saveConsentAfterSend), so a refused
+// or failed send leaves no consent behind. Nil means no person was asked.
+func (e *env) acceptGate(rec *intent2.Record, f SessionFile, sess *intent2.Session, intentID, propID string, terms map[string]any, over []string, why string) (json.RawMessage, error) {
 	sc := scenarioOf(rec)
 	if miss := missingDisclosure(sc, rec, f, sess); len(miss) > 0 {
-		return userErr(fmt.Errorf("must be disclosed before any accept: %v", miss))
+		return nil, userErr(fmt.Errorf("must be disclosed before any accept: %v", miss))
 	}
 	m := matchOf(rec, f, sess, e.meHex)
 	if len(m.Fail) > 0 {
-		return userErr(fmt.Errorf("the peer fails my need %v: decline with code no_fit instead", m.Fail))
+		return nil, userErr(fmt.Errorf("the peer fails my need %v: decline with code no_fit instead", m.Fail))
 	}
 	// The confirmation is about these terms: with --accept they are a counter
 	// that is not the session's current proposal yet, so terms, action and
@@ -215,19 +229,33 @@ func (e *env) acceptGate(rec *intent2.Record, f SessionFile, sess *intent2.Sessi
 	}
 	for _, w := range fc.Warnings {
 		if w.Sev == "block" {
-			return userErr(fmt.Errorf("block warning %s: this session can only be declined", w.Code))
+			return nil, userErr(fmt.Errorf("block warning %s: this session can only be declined", w.Code))
 		}
 	}
 	human := !intent2.AutoAllows(rec, "accept", peerInfo(e.meHex, f).Relation) || len(fc.MustAck) > 0 || len(m.Unknown) > 0
 	if !human && len(over) == 0 && why == "" {
-		return nil
+		return nil, nil
 	}
 	show := showFC(fc)
 	if len(over) > 0 || why != "" {
 		show = func() { showFC(fc)(); showOverLimit(over, terms, why)() }
 	}
-	_, err := humanGate(show, fc.MustAck)
-	return err
+	if _, err := humanGate(show, fc.MustAck); err != nil {
+		return nil, err
+	}
+	// What the person just approved; a later pre-approved confirm needs it unchanged.
+	return consentSnapshot(rec, f, sess, terms), nil
+}
+
+// saveConsentAfterSend stores the consent of a gated accept that was sent. A
+// failure only warns: the accept is out, and the confirm then asks again.
+func (e *env) saveConsentAfterSend(key intent2.Key, consent json.RawMessage, out map[string]any) {
+	if consent == nil {
+		return
+	}
+	if err := SaveConsent(e.sk, key, consent); err != nil {
+		out["warning"] = fmt.Sprintf("accept sent; the confirm will need a manual yes (consent not saved: %v)", err)
+	}
 }
 
 // missingDisclosure lists must-disclose fields not given yet (02 §1):
