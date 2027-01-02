@@ -434,7 +434,7 @@ type SessionFile struct {
 	Log              []LogEntry      `json:"log"`
 	RevealedSent     bool            `json:"revealed_sent"`
 	// Consent is what the person was shown at a human-gated accept
-	// (consentSnapshot); only SaveConsent writes it.
+	// (consentSnapshot); only SaveConsent writes it, after that accept was sent.
 	Consent json.RawMessage `json:"consent,omitempty"`
 }
 
