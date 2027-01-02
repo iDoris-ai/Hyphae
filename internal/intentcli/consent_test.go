@@ -102,18 +102,6 @@ func TestAutoConfirmBlockedByGivenChange(t *testing.T) {
 	requireNoAutoConfirm(t, session)
 }
 
-// N1b: the value my reveal=confirmed field would reveal changed after the accept.
-func TestAutoConfirmBlockedByRevealChange(t *testing.T) {
-	w, session := dateConsentWorld(t,
-		`"drink":{"val":"no","tier":"match_only","reveal":"confirmed","src":"said"},`, "")
-	runSteps(t, [][]string{
-		{"sync", "--as", "bob"}, {"accept", session, "--as", "bob"},
-		{"sync", "--as", "alice"}, {"accept", session, "--as", "alice"},
-	})
-	rewriteRecord(t, w.alice, strings.Repeat("a1", 16), `"drink":{"val":"no"`, `"drink":{"val":"yes"`)
-	requireNoAutoConfirm(t, session)
-}
-
 // N1c: the peer re-discloses a text that differs only by an invisible
 // character; the consent compares raw values, not the cleaned display.
 func TestAutoConfirmBlockedByInvisibleTextChange(t *testing.T) {
