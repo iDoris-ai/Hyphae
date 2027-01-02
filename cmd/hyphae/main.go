@@ -17,6 +17,7 @@ import (
 	"github.com/iDoris-ai/hyphae/internal/messaging"
 	"github.com/iDoris-ai/hyphae/internal/nostr"
 	"github.com/iDoris-ai/hyphae/internal/profile"
+	"github.com/iDoris-ai/hyphae/internal/serve"
 	"github.com/iDoris-ai/hyphae/internal/storage"
 	"github.com/iDoris-ai/hyphae/internal/tui"
 	"github.com/urfave/cli/v3"
@@ -89,6 +90,7 @@ func main() {
 			tui.TUICmd,
 			// Daemon
 			daemon.DaemonCmd,
+			serve.Cmd,
 			contract.Cmd,
 		},
 	}

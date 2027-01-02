@@ -135,24 +135,30 @@ var retryCmd = &cli.Command{
 }
 
 func retryCommand(c *cli.Command) (FanoutReport, error) {
-	if err := requireGroupID(c.String("group-id")); err != nil {
+	return Retry(cliKeys(c), c.String("identity"), c.String("group-id"), c.String("logical-id"), c.String("recipient"))
+}
+
+// Retry is `groupchat retry`: it requeues recipient, or every failed
+// recipient when empty, of one frozen send through new queue ids.
+func Retry(load KeyLoader, nickname, groupID, logicalID, recipient string) (FanoutReport, error) {
+	if err := requireGroupID(groupID); err != nil {
 		return FanoutReport{}, err
 	}
-	if err := requireLogicalID(c.String("logical-id")); err != nil {
+	if err := requireLogicalID(logicalID); err != nil {
 		return FanoutReport{}, err
 	}
-	session, err := openSession(c)
+	session, err := openSessionAs(load, nickname, true)
 	if err != nil {
 		return FanoutReport{}, err
 	}
 	defer session.db.Close()
-	key := FanoutKey{LocalNpub: session.me, GroupID: c.String("group-id"), EnvelopeType: EnvelopeMessage, SendKey: c.String("logical-id")}
+	key := FanoutKey{LocalNpub: session.me, GroupID: groupID, EnvelopeType: EnvelopeMessage, SendKey: logicalID}
 	// Look the send up first so only "no such logical id" becomes a user error;
 	// a sql.ErrNoRows surfacing later inside RequeueFailed stays internal.
 	if _, err := session.store.LoadFanoutReport(key); err != nil {
 		return FanoutReport{}, unknownLogicalError(err, key)
 	}
-	return session.store.RequeueFailed(key, c.String("recipient"))
+	return session.store.RequeueFailed(key, recipient)
 }
 
 type statusView struct {
@@ -189,18 +195,23 @@ var statusCmd = &cli.Command{
 }
 
 func statusCommand(c *cli.Command) (statusView, error) {
-	if err := requireGroupID(c.String("group-id")); err != nil {
+	return Status(cliKeys(c), c.String("identity"), c.String("group-id"), c.String("logical-id"))
+}
+
+// Status is `groupchat status`: queued and failed counts for one frozen send.
+func Status(load KeyLoader, nickname, groupID, logicalID string) (statusView, error) {
+	if err := requireGroupID(groupID); err != nil {
 		return statusView{}, err
 	}
-	if err := requireLogicalID(c.String("logical-id")); err != nil {
+	if err := requireLogicalID(logicalID); err != nil {
 		return statusView{}, err
 	}
-	session, err := openSession(c)
+	session, err := openSessionAs(load, nickname, false)
 	if err != nil {
 		return statusView{}, err
 	}
 	defer session.db.Close()
-	key := FanoutKey{LocalNpub: session.me, GroupID: c.String("group-id"), EnvelopeType: EnvelopeMessage, SendKey: c.String("logical-id")}
+	key := FanoutKey{LocalNpub: session.me, GroupID: groupID, EnvelopeType: EnvelopeMessage, SendKey: logicalID}
 	report, err := session.store.LoadFanoutReport(key)
 	if err != nil {
 		return statusView{}, unknownLogicalError(err, key)
@@ -216,12 +227,15 @@ func statusCommand(c *cli.Command) (statusView, error) {
 	}, nil
 }
 
+// DefaultHistoryLimit is the page size of `groupchat history`.
+const DefaultHistoryLimit = 20
+
 var historyCmd = &cli.Command{
 	Name:  "history",
 	Usage: "Read local group history",
 	Flags: append([]cli.Flag{
 		&cli.StringFlag{Name: "group-id", Required: true, Usage: "Active group id"},
-		&cli.IntFlag{Name: "limit", Value: 20, Usage: "Maximum messages"},
+		&cli.IntFlag{Name: "limit", Value: DefaultHistoryLimit, Usage: "Maximum messages"},
 		&cli.StringFlag{Name: "before-id", Usage: "Message id: return the messages just older than it"},
 		&cli.StringFlag{Name: "after-id", Usage: "Message id: return the messages just newer than it"},
 	}, localIdentityFlags()...),
@@ -239,21 +253,31 @@ var historyCmd = &cli.Command{
 	},
 }
 
+type historyView struct {
+	Messages []types.GroupMessage `json:"messages"`
+}
+
 func historyCommand(c *cli.Command) ([]types.GroupMessage, error) {
-	if err := requireGroupID(c.String("group-id")); err != nil {
-		return nil, err
+	view, err := History(cliKeys(c), c.String("identity"), c.String("group-id"), c.Int("limit"), c.String("before-id"), c.String("after-id"))
+	return view.Messages, err
+}
+
+// History is `groupchat history`: one page of local group messages.
+func History(load KeyLoader, nickname, groupID string, limit int, beforeID, afterID string) (historyView, error) {
+	if err := requireGroupID(groupID); err != nil {
+		return historyView{}, err
 	}
-	if limit := c.Int("limit"); limit < 1 {
-		return nil, common.NewExitError(common.ErrCodeUser, fmt.Errorf("--limit must be at least 1, got %d", limit))
+	if limit < 1 {
+		return historyView{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf("--limit must be at least 1, got %d", limit))
 	}
-	session, err := openSession(c)
+	session, err := openSessionAs(load, nickname, false)
 	if err != nil {
-		return nil, err
+		return historyView{}, err
 	}
 	defer session.db.Close()
-	messages, err := session.store.GroupMessagesPage(session.me, c.String("group-id"), c.Int("limit"), c.String("before-id"), c.String("after-id"))
+	messages, err := session.store.GroupMessagesPage(session.me, groupID, limit, beforeID, afterID)
 	if errors.Is(err, ErrCursorNotFound) || errors.Is(err, ErrConflictingCursors) {
-		return nil, common.NewExitError(common.ErrCodeUser, err)
+		return historyView{}, common.NewExitError(common.ErrCodeUser, err)
 	}
-	return messages, userInputError(err)
+	return historyView{messages}, userInputError(err)
 }

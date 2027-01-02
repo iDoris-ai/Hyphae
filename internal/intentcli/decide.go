@@ -208,8 +208,10 @@ func autoConfirmBlock(rec *intent2.Record, f SessionFile, sess *intent2.Session)
 	return ""
 }
 
-// consentHolds: the snapshot saved at my gated accept equals what a final
-// confirmation would show now (01 §4.4: terms and reveals unchanged).
+// consentHolds: the snapshot saved at my gated accept equals the snapshot of
+// the session now (01 §4.4: terms and reveals unchanged). The snapshot covers
+// terms, reveals, given/got and danger/block codes only; a new caution or info
+// warning alone does not void the consent.
 func consentHolds(rec *intent2.Record, f SessionFile, sess *intent2.Session) bool {
 	now := consentSnapshot(rec, f, sess, termsOf(f, sess, scenarioOf(rec)))
 	return len(f.Consent) > 0 && bytes.Equal(f.Consent, now)

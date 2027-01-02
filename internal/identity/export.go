@@ -146,29 +146,22 @@ func runExport(c *cli.Command) error {
 	if err := unlockForExport(ks, jsonMode, c.Bool("password-stdin"), in); err != nil {
 		return err
 	}
-	identity, err := GetIdentity(ks, c.String("nickname"))
+	identity, nsec, err := ExportKey(ks, c.String("nickname"))
 	if err != nil {
 		return err
-	}
-	nsec := identity.Nsec
-	if ks.Encrypted {
-		if nsec, err = decryptWithKey(identity.Nsec, *ks.MasterKey); err != nil {
-			return errors.New("failed to decrypt nsec")
-		}
 	}
 
 	secret, field := nsec, "nsec"
 	if format == exportFormatNcryptsec {
-		sk, perr := common.ParseSecretKey(nsec)
-		if perr != nil {
+		if _, perr := common.ParseSecretKey(nsec); perr != nil {
 			return common.NewExitError(common.ErrCodeOther, errors.New("stored key is invalid"))
 		}
 		pass, rerr := readSecretLine(in, "backup passphrase")
 		if rerr != nil {
 			return common.NewExitError(common.ErrCodeUser, rerr)
 		}
-		if secret, err = nip49.Encrypt(sk, pass, ncryptsecLogN, nip49.ClientDoesNotTrackThisData); err != nil {
-			return common.NewExitError(common.ErrCodeOther, errors.New("failed to encrypt backup"))
+		if secret, err = EncryptBackup(nsec, pass); err != nil {
+			return err
 		}
 		field = "ncryptsec"
 	}
@@ -201,4 +194,34 @@ func runExport(c *cli.Command) error {
 		}
 	})
 	return nil
+}
+
+// ExportKey returns nickname's identity and plaintext nsec from an unlocked
+// keystore, like `identity export`.
+func ExportKey(ks *types.KeyStore, nickname string) (*types.Identity, string, error) {
+	identity, err := GetIdentity(ks, nickname)
+	if err != nil {
+		return nil, "", err
+	}
+	nsec := identity.Nsec
+	if ks.Encrypted {
+		if nsec, err = decryptWithKey(identity.Nsec, *ks.MasterKey); err != nil {
+			return nil, "", errors.New("failed to decrypt nsec")
+		}
+	}
+	return identity, nsec, nil
+}
+
+// EncryptBackup returns the NIP-49 ncryptsec of nsec under pass, like
+// `identity export --format ncryptsec`.
+func EncryptBackup(nsec, pass string) (string, error) {
+	sk, err := common.ParseSecretKey(nsec)
+	if err != nil {
+		return "", common.NewExitError(common.ErrCodeOther, errors.New("stored key is invalid"))
+	}
+	secret, err := nip49.Encrypt(sk, pass, ncryptsecLogN, nip49.ClientDoesNotTrackThisData)
+	if err != nil {
+		return "", common.NewExitError(common.ErrCodeOther, errors.New("failed to encrypt backup"))
+	}
+	return secret, nil
 }
