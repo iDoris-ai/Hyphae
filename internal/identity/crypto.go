@@ -9,13 +9,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"testing"
 
 	"github.com/iDoris-ai/hyphae/pkg/types"
 	"golang.org/x/crypto/scrypt"
 )
 
+// scryptN is a var only so tests can lower it (SetKDFCostForTests); the
+// parameters are not stored in a keystore, so production must keep 32768.
+var scryptN = 32768
+
 const (
-	scryptN      = 32768
 	scryptR      = 8
 	scryptP      = 1
 	scryptKeyLen = 32
@@ -28,6 +32,16 @@ const (
 	verifyToken       = "hyphae-keystore-v1"
 	legacyVerifyToken = "agent-speaker-keystore-v1"
 )
+
+// SetKDFCostForTests lowers the scrypt cost for the calling test binary, so
+// suites that create many keystores stay fast on slow CI runners. It panics
+// outside `go test`.
+func SetKDFCostForTests(n int) {
+	if !testing.Testing() {
+		panic("identity: SetKDFCostForTests outside a test binary")
+	}
+	scryptN = n
+}
 
 // deriveMasterKey derives a 32-byte key from password and salt using scrypt
 func deriveMasterKey(password string, salt []byte) ([32]byte, error) {
