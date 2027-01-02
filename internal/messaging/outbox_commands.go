@@ -445,75 +445,87 @@ var outboxRetryCmd = &cli.Command{
 			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--timeout must be between 1 and %d seconds", maxTimeoutSeconds))
 		}
 
-		ob, err := LoadOutbox()
+		output, err := OutboxRetryData(ctx, id, time.Duration(timeoutSeconds)*time.Second, func() ([]string, error) { return common.ResolveRelays(c) })
 		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-
-		// `list` displays IDs hex-encoded (see displayOutboxID) since a
-		// legacy entry's raw stored ID is arbitrary bytes, not printable
-		// text. Try that hex form first; only fall back to a literal match
-		// (for a caller that already has the raw ID, e.g. scripting against
-		// LoadOutbox directly) if nothing matches the decoded bytes -- a
-		// value that happens to be valid hex but was meant literally must
-		// still be
-		// reachable.
-		matches := findOutboxMatches(ob.Entries, id)
-		if len(matches) == 0 {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("no outbox entry with id %q", id))
-		}
-		if len(matches) > 1 {
-			// An ID alone cannot distinguish entries that share it. Refuse
-			// rather than guess which queued payload the caller intended;
-			// `list` marks these entries so they can be inspected.
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf(
-				"%d entries share id %q -- refusing to guess which one to retry; use `storage outbox list` to inspect", len(matches), id))
-		}
-
-		entry := matches[0]
-		// Group entries need a group-aware dispatch path (relay publish plus
-		// group-chat bookkeeping) that does not exist yet. Generic AttemptSend
-		// only knows the DM path: it would publish the event and then store
-		// DM history keyed by RecipientNpub (wrong recipient semantics for a
-		// group message) and remove the queue entry, silently losing group
-		// delivery state. Reject before any publish, history write, or outbox
-		// mutation rather than let that happen.
-		if entry.Route == OutboxRouteGroup || entry.Status == OutboxStatusGroupPending || entry.Status == OutboxStatusGroupFailed {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf(
-				"entry %s uses the group route; manual DM retry is not supported for group entries yet", displayOutboxID(entry.ID)))
-		}
-		relays := entry.Relays
-		if len(relays) == 0 {
-			relays, err = common.ResolveRelays(c)
-			if err != nil {
-				return err
-			}
-		}
-		result, sendErr := AttemptSend(ctx, ob, entry, relays, time.Duration(timeoutSeconds)*time.Second)
-		output := retryResult(entry.ID, result)
-		if !result.Attempted && !result.Superseded && !result.QueueStateUnknown {
-			// A pre-publish failure can leave the selected snapshot stale; do not
-			// claim that it remains queued unless AttemptSend confirmed that.
-			output.QueueStateUnknown = true
-		}
-		if sendErr != nil {
-			err := fmt.Errorf("%s: %w", retryStatusMessage(output), sendErr)
-			if result.Superseded {
-				return common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
-			}
-			return common.NewExitErrorWithData(common.ErrCodeOther, err, output)
-		}
-		if result.Superseded {
-			err := fmt.Errorf("%s: queue entry changed or was removed during retry", retryStatusMessage(output))
-			return common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
-		}
-		if !result.Attempted {
-			err := fmt.Errorf("%s: retry did not attempt a relay publish", retryStatusMessage(output))
-			return common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+			return err
 		}
 		common.Emit(jsonMode, output, func() { printOutboxRetryResult(output) })
 		return nil
 	},
+}
+
+// OutboxRetryData is `storage outbox retry --id` once its flags are read: one
+// immediate DM publish of entry id. resolveRelays gives the relays for an
+// entry that has none of its own. A failed retry returns its result as the
+// error's data, as the CLI prints it.
+func OutboxRetryData(ctx context.Context, id string, timeout time.Duration, resolveRelays func() ([]string, error)) (outboxRetryResult, error) {
+	ob, err := LoadOutbox()
+	if err != nil {
+		return outboxRetryResult{}, fmt.Errorf("failed to load outbox: %w", err)
+	}
+
+	// `list` displays IDs hex-encoded (see displayOutboxID) since a
+	// legacy entry's raw stored ID is arbitrary bytes, not printable
+	// text. Try that hex form first; only fall back to a literal match
+	// (for a caller that already has the raw ID, e.g. scripting against
+	// LoadOutbox directly) if nothing matches the decoded bytes -- a
+	// value that happens to be valid hex but was meant literally must
+	// still be
+	// reachable.
+	matches := findOutboxMatches(ob.Entries, id)
+	if len(matches) == 0 {
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf("no outbox entry with id %q", id))
+	}
+	if len(matches) > 1 {
+		// An ID alone cannot distinguish entries that share it. Refuse
+		// rather than guess which queued payload the caller intended;
+		// `list` marks these entries so they can be inspected.
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf(
+			"%d entries share id %q -- refusing to guess which one to retry; use `storage outbox list` to inspect", len(matches), id))
+	}
+
+	entry := matches[0]
+	// Group entries need a group-aware dispatch path (relay publish plus
+	// group-chat bookkeeping) that does not exist yet. Generic AttemptSend
+	// only knows the DM path: it would publish the event and then store
+	// DM history keyed by RecipientNpub (wrong recipient semantics for a
+	// group message) and remove the queue entry, silently losing group
+	// delivery state. Reject before any publish, history write, or outbox
+	// mutation rather than let that happen.
+	if entry.Route == OutboxRouteGroup || entry.Status == OutboxStatusGroupPending || entry.Status == OutboxStatusGroupFailed {
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf(
+			"entry %s uses the group route; manual DM retry is not supported for group entries yet", displayOutboxID(entry.ID)))
+	}
+	relays := entry.Relays
+	if len(relays) == 0 {
+		relays, err = resolveRelays()
+		if err != nil {
+			return outboxRetryResult{}, err
+		}
+	}
+	result, sendErr := AttemptSend(ctx, ob, entry, relays, timeout)
+	output := retryResult(entry.ID, result)
+	if !result.Attempted && !result.Superseded && !result.QueueStateUnknown {
+		// A pre-publish failure can leave the selected snapshot stale; do not
+		// claim that it remains queued unless AttemptSend confirmed that.
+		output.QueueStateUnknown = true
+	}
+	if sendErr != nil {
+		err := fmt.Errorf("%s: %w", retryStatusMessage(output), sendErr)
+		if result.Superseded {
+			return output, common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
+		}
+		return output, common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+	}
+	if result.Superseded {
+		err := fmt.Errorf("%s: queue entry changed or was removed during retry", retryStatusMessage(output))
+		return output, common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
+	}
+	if !result.Attempted {
+		err := fmt.Errorf("%s: retry did not attempt a relay publish", retryStatusMessage(output))
+		return output, common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+	}
+	return output, nil
 }
 
 type outboxRetryResult struct {

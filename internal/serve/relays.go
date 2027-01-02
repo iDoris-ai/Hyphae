@@ -64,7 +64,7 @@ func (h *handler) relaySet(w http.ResponseWriter, r *http.Request) {
 // (the CLI takes any positive value). A web page could trigger this simple
 // GET without a CORS preflight, so browser requests are refused.
 func (h *handler) relayInfo(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != "" || cmp.Or(r.Header.Get("Sec-Fetch-Site"), "none") != "none" {
+	if fromBrowser(r) {
 		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "relay info does not accept browser requests")
 		return
 	}
