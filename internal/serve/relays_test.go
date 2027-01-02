@@ -113,7 +113,7 @@ func TestContractEndpoint(t *testing.T) {
 	if !reflect.DeepEqual(got.Data, want) {
 		t.Fatalf("contract data differs from `hyphae contract`:\n%v\n%v", got.Data, want)
 	}
-	if want["contract_version"] != "1.6" || !slices.Contains(want["provides"].([]any), any("message-in")) {
+	if want["contract_version"] != "1.7" || !slices.Contains(want["provides"].([]any), any("message-in")) {
 		t.Fatalf("version/provides: %v %v", want["contract_version"], want["provides"])
 	}
 	var list []string

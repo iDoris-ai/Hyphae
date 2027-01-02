@@ -113,12 +113,33 @@ func dateSc() Scenario {
 		}}
 }
 
+// scenarios builds every dictionary, in this order (category then pv);
+// TestContractShape pins it.
+var scenarios = []func() Scenario{dateSc, mealSc, tradeSc}
+
+// Supported lists the (category, pv) pairs this package has dictionaries for,
+// in the order of scenarios.
+func Supported() []ScenarioID {
+	out := []ScenarioID{}
+	for _, mk := range scenarios {
+		s := mk()
+		out = append(out, ScenarioID{s.Category, s.PV})
+	}
+	return out
+}
+
+// ScenarioID names a scenario dictionary.
+type ScenarioID struct {
+	Category string `json:"category"`
+	PV       int    `json:"pv"`
+}
+
 // Lookup builds a fresh copy each call, so a caller cannot corrupt the dictionary.
 // A published (category, pv) dictionary is frozen: replicas and Replay of
 // stored logs judge messages by it, so any change to its fields, specs, enums
 // or rules needs a new pv (TestPublishedDictionariesFrozen pins them).
 func Lookup(category string, pv int) (*Scenario, bool) {
-	for _, mk := range []func() Scenario{mealSc, tradeSc, dateSc} {
+	for _, mk := range scenarios {
 		if s := mk(); s.Category == category && s.PV == pv {
 			return &s, true
 		}
