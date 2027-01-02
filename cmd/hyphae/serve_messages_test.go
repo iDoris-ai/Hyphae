@@ -110,3 +110,44 @@ func TestServeHistoryEndpointsMatchCLI(t *testing.T) {
 	got := runScrubbed(t, t.TempDir(), data, "--json", "--data-dir", data, "history", "inbox", "--as", "nobody")
 	assert.JSONEq(t, strings.TrimSpace(got.stderr), body)
 }
+
+// POST /v1/messages answers like `agent msg --json`, errors included.
+func TestServeSendMatchesCLI(t *testing.T) {
+	data, port := dataDir(t), freePort(t)
+	run := func(args ...string) storageInfoCLIResult {
+		return runScrubbed(t, t.TempDir(), data, append([]string{"--json", "--data-dir", data}, args...)...)
+	}
+	cli := func(args ...string) string {
+		got := run(args...)
+		require.Equal(t, 0, got.code, got.stderr)
+		return got.stdout
+	}
+	cli("identity", "create", "--nickname", "alice")
+	cli("identity", "create", "--nickname", "bob")
+	cli("relay", "set", "-r", localRelay(t))
+	startServe(t, data, port, strings.NewReader("s3cret\n"), "--launch-secret-stdin")
+	waitHealthy(t, port)
+	api := servePortAPI(t, port)
+
+	sameButID := func(cliOut, httpOut string) {
+		t.Helper()
+		var a, b map[string]any
+		require.NoError(t, json.Unmarshal(envelopeData(t, cliOut), &a))
+		require.NoError(t, json.Unmarshal(envelopeData(t, httpOut), &b))
+		assert.Len(t, b["event_id"], 64)
+		a["event_id"] = b["event_id"]
+		assert.Equal(t, a, b)
+	}
+	code, body := api("POST", "/v1/messages", `{"to":"bob","content":"hi","identity":"alice"}`)
+	require.Equal(t, 200, code, body)
+	sameButID(cli("agent", "msg", "--from", "alice", "--to", "bob", "--content", "hi"), body)
+	code, body = api("POST", "/v1/messages", `{"to":"bob","content":"hi","encrypt":false}`)
+	require.Equal(t, 200, code, body)
+	sameButID(cli("agent", "msg", "--to", "bob", "--content", "hi", "--encrypt=false"), body)
+
+	code, body = api("POST", "/v1/messages", `{"to":"nobody","content":"hi"}`)
+	assert.Equal(t, 400, code)
+	got := run("agent", "msg", "--to", "nobody", "--content", "hi")
+	assert.NotEqual(t, 0, got.code)
+	assert.JSONEq(t, strings.TrimSpace(got.stderr), body)
+}

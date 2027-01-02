@@ -130,8 +130,13 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 	}()
 	h := newHandler(port, secret, root.Version, v)
 	h.root = root
+	// Requests run off the vault mutex (a send publishes for up to 5 s per
+	// relay); cancelRequests stops those still running after the shutdown wait.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
 		Handler:           h,
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -146,18 +151,25 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 
 	select {
 	case err := <-serveErr:
+		cancelRequests()
+		_ = srv.Close()
+		h.inflight.Wait()
 		return fmt.Errorf("serve %s: %w", addr, err)
 	case <-ctx.Done():
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		cancelRequests()
 		_ = srv.Close()
 	}
 	// Serve closes the listener before it returns; wait for that so the
 	// port is free before the deferred lock release lets a successor start.
 	<-serveErr
 	_ = ln.Close()
+	// Close does not wait for handlers; no request may write after the lock
+	// is released.
+	h.inflight.Wait()
 	return nil
 }
 
