@@ -127,6 +127,7 @@ func TestContractEndpoint(t *testing.T) {
 		"POST /v1/identities/import", "POST /v1/identities/import-legacy", "POST /v1/identities/{nickname}/export",
 		"GET /v1/relays", "PUT /v1/relays", "GET /v1/relays/info", "POST /v1/unlock",
 		"GET /v1/inbox", "GET /v1/history/conversation", "POST /v1/messages",
+		"GET /v1/outbox", "DELETE /v1/outbox",
 		"GET /v1/groups", "GET /v1/groups/{id}/history", "GET /v1/groups/{id}/invites", "GET /v1/groups/{id}/members", "GET /v1/groups/{id}/status",
 		"POST /v1/groups", "POST /v1/groups/{id}/messages", "POST /v1/groups/{id}/retry", "POST /v1/invites/{invite_id}/accept",
 	}
