@@ -32,13 +32,9 @@ var RelayCmd = &cli.Command{
 }
 
 func relayList(ctx context.Context, c *cli.Command) error {
-	r, err := relayconfig.New()
+	result, err := RelayListData()
 	if err != nil {
 		return err
-	}
-	result, err := r.Resolve(nil)
-	if err != nil {
-		return common.NewExitError(common.ErrCodeOther, fmt.Errorf("relay configuration: %w", err))
 	}
 	common.Emit(common.JSONMode(c), result, func() {
 		fmt.Printf("Relays (%s):\n", result.Source)
@@ -50,48 +46,72 @@ func relayList(ctx context.Context, c *cli.Command) error {
 }
 
 func relaySet(ctx context.Context, c *cli.Command) error {
-	r, err := relayconfig.New()
+	result, err := RelaySetData(c.StringSlice("relay"))
 	if err != nil {
 		return err
 	}
-	urls := c.StringSlice("relay")
-	if err := relayconfig.Validate(urls); err != nil {
-		return common.NewExitError(common.ErrCodeUser, err)
-	}
-	if err := r.Set(urls); err != nil {
-		return common.NewExitError(common.ErrCodeOther, fmt.Errorf("save relay configuration: %w", err))
-	}
-	result := relayconfig.Resolution{Relays: urls, Source: "config"}
-	common.Emit(common.JSONMode(c), result, func() { fmt.Printf("Saved %d relay(s)\n", len(urls)) })
+	common.Emit(common.JSONMode(c), result, func() { fmt.Printf("Saved %d relay(s)\n", len(result.Relays)) })
 	return nil
 }
 
 func relayInfo(ctx context.Context, c *cli.Command) error {
-	url := relayInfoURLArg
+	data, err := RelayInfoData(ctx, relayInfoURLArg, c.Int("timeout"))
+	if err != nil {
+		return err
+	}
+	common.Emit(common.JSONMode(c), data, func() { fmt.Printf("Connected to %s\n", data["url"]) })
+	return nil
+}
+
+// RelayListData is the `relay list --json` data.
+func RelayListData() (relayconfig.Resolution, error) {
+	r, err := relayconfig.New()
+	if err != nil {
+		return relayconfig.Resolution{}, err
+	}
+	result, err := r.Resolve(nil)
+	if err != nil {
+		return result, common.NewExitError(common.ErrCodeOther, fmt.Errorf("relay configuration: %w", err))
+	}
+	return result, nil
+}
+
+// RelaySetData replaces the relay list and returns the `relay set --json` data.
+func RelaySetData(urls []string) (relayconfig.Resolution, error) {
+	r, err := relayconfig.New()
+	if err != nil {
+		return relayconfig.Resolution{}, err
+	}
+	if err := relayconfig.Validate(urls); err != nil {
+		return relayconfig.Resolution{}, common.NewExitError(common.ErrCodeUser, err)
+	}
+	if err := r.Set(urls); err != nil {
+		return relayconfig.Resolution{}, common.NewExitError(common.ErrCodeOther, fmt.Errorf("save relay configuration: %w", err))
+	}
+	return relayconfig.Resolution{Relays: urls, Source: "config"}, nil
+}
+
+// RelayInfoData probes url (the first configured relay when empty) and
+// returns the `relay info --json` data.
+func RelayInfoData(ctx context.Context, url string, seconds int) (map[string]any, error) {
 	if url == "" {
-		r, err := relayconfig.New()
+		result, err := RelayListData()
 		if err != nil {
-			return err
-		}
-		result, err := r.Resolve(nil)
-		if err != nil {
-			return common.NewExitError(common.ErrCodeOther, fmt.Errorf("relay configuration: %w", err))
+			return nil, err
 		}
 		url = result.Relays[0]
 	} else if err := relayconfig.Validate([]string{url}); err != nil {
-		return common.NewExitError(common.ErrCodeUser, err)
+		return nil, common.NewExitError(common.ErrCodeUser, err)
 	}
-	seconds := c.Int("timeout")
 	if seconds <= 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
-		return common.NewExitError(common.ErrCodeUser, errors.New("timeout must be a positive number of seconds within range"))
+		return nil, common.NewExitError(common.ErrCodeUser, errors.New("timeout must be a positive number of seconds within range"))
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
 	if err := ProbeRelay(probeCtx, url); err != nil {
-		return common.NewExitError(common.ErrCodeNetwork, fmt.Errorf("failed to connect: %w", err))
+		return nil, common.NewExitError(common.ErrCodeNetwork, fmt.Errorf("failed to connect: %w", err))
 	}
-	common.Emit(common.JSONMode(c), map[string]any{"url": url, "connected": true}, func() { fmt.Printf("Connected to %s\n", url) })
-	return nil
+	return map[string]any{"url": url, "connected": true}, nil
 }
 
 // ProbeRelay opens and closes one WebSocket connection to url; ctx bounds it.

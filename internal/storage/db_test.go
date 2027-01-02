@@ -313,3 +313,26 @@ func TestMigrateFromJSON(t *testing.T) {
 	assert.Equal(t, 1, stats["outgoing"])
 	assert.Equal(t, 1, stats["encrypted"])
 }
+
+// TestOpenDBConcurrentOnNewFile: handles opening a new database at once all
+// succeed; the WAL switch of one does not fail the others with SQLITE_BUSY.
+func TestOpenDBConcurrentOnNewFile(t *testing.T) {
+	for round := range 50 {
+		t.Setenv("HOME", t.TempDir())
+		errs, start := make(chan error, 16), make(chan struct{})
+		for range 16 {
+			go func() {
+				<-start
+				db, err := OpenDB()
+				if err == nil {
+					err = db.Close()
+				}
+				errs <- err
+			}()
+		}
+		close(start)
+		for range 16 {
+			require.NoError(t, <-errs, "round %d", round)
+		}
+	}
+}

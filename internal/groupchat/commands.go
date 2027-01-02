@@ -2,14 +2,9 @@ package groupchat
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"os"
 
-	"fiatjaf.com/nostr"
 	"github.com/iDoris-ai/hyphae/internal/common"
-	"github.com/iDoris-ai/hyphae/internal/identity"
-	"github.com/iDoris-ai/hyphae/internal/storage"
 	"github.com/urfave/cli/v3"
 )
 
@@ -38,7 +33,7 @@ var sendCmd = &cli.Command{
 		&cli.StringFlag{Name: "group-id", Required: true, Usage: "Active group id"},
 		&cli.StringFlag{Name: "body", Required: true, Usage: "Message body"},
 		&cli.StringFlag{Name: "logical-id", Usage: "Stable send key; generated when empty"},
-		&cli.IntFlag{Name: "max-retries", Value: 10, Usage: "Retry budget stored with the fanout"},
+		&cli.IntFlag{Name: "max-retries", Value: DefaultSendMaxRetries, Usage: "Retry budget stored with the fanout"},
 		&cli.StringFlag{Name: "identity", Usage: "Sender nickname; default identity when empty"},
 		&cli.BoolFlag{Name: "password-stdin", Usage: "Read an encrypted keystore password from stdin"},
 	},
@@ -58,11 +53,12 @@ var sendCmd = &cli.Command{
 }
 
 func sendMessage(c *cli.Command) (FanoutReport, error) {
-	nickname := c.String("identity")
-	groupID := c.String("group-id")
-	logicalID := c.String("logical-id")
-	body := c.String("body")
-	maxRetries := c.Int("max-retries")
+	return Send(cliKeys(c), c.String("identity"), c.String("group-id"), c.String("body"), c.String("logical-id"), c.Int("max-retries"))
+}
+
+// Send is `groupchat send`: it queues body for every other member of an
+// active group under logicalID, a new one when empty.
+func Send(load KeyLoader, nickname, groupID, body, logicalID string, maxRetries int) (FanoutReport, error) {
 	if err := requireGroupID(groupID); err != nil {
 		return FanoutReport{}, err
 	}
@@ -78,25 +74,12 @@ func sendMessage(c *cli.Command) (FanoutReport, error) {
 		}
 		logicalID = id
 	}
-	ks, err := identity.LoadKeyStoreForCommand(identity.KeyStoreCommandOptions{
-		JSONMode:      common.JSONMode(c),
-		RequireSecret: true,
-		PasswordStdin: c.Bool("password-stdin"),
-		Stdin:         os.Stdin,
-	})
+	session, err := openSessionAs(load, nickname, true)
 	if err != nil {
 		return FanoutReport{}, err
 	}
-	sk, err := identity.GetSecretKey(ks, nickname)
-	if err != nil {
-		return FanoutReport{}, userInputError(err)
-	}
-	db, err := storage.OpenDB()
-	if err != nil {
-		return FanoutReport{}, err
-	}
-	defer db.Close()
-	report, err := enqueueOwned(db, sk, groupID, logicalID, body, maxRetries)
+	defer session.db.Close()
+	report, err := enqueueThroughProvider(session.store, session.sk, groupID, logicalID, body, maxRetries)
 	if err != nil {
 		err = fmt.Errorf("logical %s: %w", logicalID, err)
 		if len(report.Recipients) > 0 {
@@ -106,14 +89,6 @@ func sendMessage(c *cli.Command) (FanoutReport, error) {
 		return FanoutReport{}, userInputError(err)
 	}
 	return report, nil
-}
-
-func enqueueOwned(db *sql.DB, sk nostr.SecretKey, groupID, logicalID, body string, maxRetries int) (FanoutReport, error) {
-	store, err := NewStore(db)
-	if err != nil {
-		return FanoutReport{}, err
-	}
-	return enqueueThroughProvider(store, sk, groupID, logicalID, body, maxRetries)
 }
 
 func localIdentityFlags() []cli.Flag {

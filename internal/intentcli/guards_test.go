@@ -551,26 +551,19 @@ func TestConfirmedSessionsRefuseWithdrawAndASecondConfirm(t *testing.T) {
 	out, err := runIntent(t, addRelay("sync", "--as", "alice")...)
 	require.NoError(t, err)
 	require.Equal(t, "confirmed", out["sessions"].([]any)[0].(map[string]any)["state"])
-	// Confirmed by both sides: the session is over, withdraw sends it nothing,
-	// and it no longer keeps the card up (the tombstone goes out).
-	out, err = runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
-	require.NoError(t, err)
-	require.EqualValues(t, 0, out["sessions"])
-	require.NotEmpty(t, out["card_tombstone"])
+	// A withdraw after both confirmed takes the card down (#456 F4); that is
+	// TestWithdrawAfterConfirmTakesTheCardDown.
 
-	// No withdraw message went out: only bob's confirm, alice's reveal and,
-	// last, the card tombstone were published in between.
+	// The refused withdraw sent no message and no card tombstone; only bob's
+	// confirm and alice's reveal were published in between.
 	memMu.Lock()
 	defer memMu.Unlock()
-	cards := 0
 	for _, ev := range memEvents[before:] {
 		if ev.PubKey == w.alice.Public() && ev.Tags.Find("p") == nil {
-			cards++
-			require.Equal(t, out["card_tombstone"], ev.ID.Hex())
+			t.Fatalf("a card was republished: %v", ev.Tags)
 		}
 	}
-	require.Equal(t, 1, cards)
-	require.Equal(t, 3, len(memEvents)-before)
+	require.Equal(t, 2, len(memEvents)-before)
 }
 
 // A Confirmed session whose confirm of mine is logged but on no relay yet is
@@ -596,13 +589,20 @@ func TestWithdrawKeepsTheCardWhileMyConfirmIsPending(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, intent2.Confirmed, sess.State())
 	require.True(t, hasPending(f, sess.AppliedIDs()))
-	wd, err := runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
+	memMu.Lock()
+	before := len(memEvents)
+	memMu.Unlock()
+	_, err = runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
 	require.ErrorContains(t, err, "my closing message is logged but on no relay yet")
-	require.Empty(t, wd["card_tombstone"])
+	memMu.Lock()
+	defer memMu.Unlock()
+	for _, ev := range memEvents[before:] {
+		require.False(t, ev.PubKey == alicePub && ev.Tags.Find("p") == nil, "no card tombstone while my confirm is pending")
+	}
 }
 
 // via (01 §3.2): a published card passed the human gate, so it says human; a
-// respond says human only when a person runs it at an interactive terminal.
+// respond has no human gate, so it always says agent.
 func TestViaFollowsHowTheCommandRan(t *testing.T) {
 	w := setupWorld(t, "accept")
 	intentID := publishAlice(t, w)
@@ -619,17 +619,10 @@ func TestViaFollowsHowTheCommandRan(t *testing.T) {
 		require.NoError(t, json.Unmarshal(f.Log[0].Plain, &body))
 		return body["via"]
 	}
-	gateTTY = false // e.g. an agent running the command
+	// respond has no human gate: even at a terminal it says "agent".
 	resp, err := runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w.bobFile, "--fields", "method")...)
 	require.NoError(t, err)
 	require.Equal(t, "agent", viaOf(resp["session"].(string)))
-
-	w2 := setupWorld(t, "accept")
-	intentID = publishAlice(t, w2) // gateTTY is true again: a person at the terminal
-	resp, err = runIntent(t, addRelay("respond", intentID, "--as", "bob", "--file", w2.bobFile, "--fields", "method")...)
-	require.NoError(t, err)
-	w.bob, w.bobHex = w2.bob, w2.bobHex
-	require.Equal(t, "human", viaOf(resp["session"].(string)))
 }
 
 // peerInfo takes first-seen from the relation store, not from the session, and
