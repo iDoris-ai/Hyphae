@@ -20,8 +20,10 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	// An unknown scenario ("lab"): the state-machine tests use free-form
+	// fields; the dictionary checks are tested in session_dict_test.go.
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer": `{"price":450000,"cur":"cny"}`,
+		"category": `"lab"`, "offer": `{"price":450000,"cur":"cny"}`,
 	})))
 	if err != nil {
 		t.Fatal(err)
@@ -124,10 +126,10 @@ func TestNewSession(t *testing.T) {
 
 func TestRespond(t *testing.T) {
 	h := newHarness(t)
-	h.bad(pkA, t0+10, respond(), ErrRejected) // author cannot respond to own intent
+	h.bad(pkA, t0+10, respond(), ErrVoid) // author cannot respond to own intent
 	h.bad(pkC, t0+10, respond(), ErrNotParty)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, respond(), ErrRejected) // only once
+	h.bad(pkB, t0+10, respond(), ErrVoid) // only once
 	if v := h.s.View(1); v["k"] != "v" {
 		t.Errorf("respond fields not in B's view: %v", v)
 	}
@@ -153,7 +155,7 @@ func TestDisclosureAlternates(t *testing.T) {
 	h.ok(pkB, respond(), Responded)
 	h.ok(pkA, disclose(1, `"a":1`), Disclosing)
 	h.bad(pkA, t0+10, disclose(2, ""), ErrRejected) // B has not sent round 1
-	h.bad(pkA, t0+10, disclose(1, ""), ErrRejected) // repeat of own round
+	h.bad(pkA, t0+10, disclose(1, ""), ErrVoid)     // repeat of own round
 	h.bad(pkB, t0+10, disclose(2, ""), ErrRejected) // skipping round 1
 	h.ok(pkB, disclose(1, `"b":2`), Disclosing)
 	h.ok(pkB, disclose(2, `"b2":3`), Disclosing) // A has sent round 1
@@ -171,7 +173,7 @@ func TestDisclosureAlternates(t *testing.T) {
 func TestChangedClaim(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, ref("respond", `,"fields":{"k":"v2"},"via":"agent"`), ErrRejected) // respond only once
+	h.bad(pkB, t0+10, ref("respond", `,"fields":{"k":"v2"},"via":"agent"`), ErrVoid) // respond only once
 	h.ok(pkA, disclose(1, `"k":"a"`), Disclosing)
 	h.ok(pkB, disclose(1, `"k":"b"`), Disclosing)
 	h.ok(pkA, disclose(2, `"k":"c"`), Disclosing) // A changed k from a to c
@@ -198,8 +200,10 @@ func parseMsg(t *testing.T, n int, author string, at int64, content string) Mess
 
 func newSession(t *testing.T) *Session {
 	t.Helper()
+	// An unknown scenario ("lab"): the state-machine tests use free-form
+	// fields; the dictionary checks are tested in session_dict_test.go.
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer": `{"price":450000,"cur":"cny"}`,
+		"category": `"lab"`, "offer": `{"price":450000,"cur":"cny"}`,
 	})))
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +219,8 @@ func TestDeclineAllowedAtCap(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	h.s.counts[1] = MaxMessages                        // white-box: valid play cannot reach 16
-	h.bad(pkB, t0+10, disclose(1, ""), ErrRejected)    // still capped
-	h.bad(pkB, t0+10, acceptNoProp, ErrRejected)       // accept counts toward the cap
+	h.bad(pkB, t0+10, disclose(1, ""), ErrVoid)        // still capped: final
+	h.bad(pkB, t0+10, acceptNoProp, ErrVoid)           // accept counts toward the cap
 	h.ok(pkB, declineMsg(`,"code":"terms"`), Declined) // decline is always allowed
 	// ...also from Matched at the cap.
 	h2 := newHarness(t)
@@ -233,7 +237,7 @@ func TestAcceptRules(t *testing.T) {
 	h.ok(pkB, respond(), Responded)
 	h.bad(pkA, t0+10, acceptMsg(`,"proposal":`+q(id(50))), ErrRejected) // no proposal yet
 	h.ok(pkB, acceptNoProp, Responded)                                  // accept the public card
-	h.bad(pkB, t0+10, acceptNoProp, ErrRejected)                        // once per side
+	h.bad(pkB, t0+10, acceptNoProp, ErrVoid)                            // once per side
 	h.ok(pkA, acceptNoProp, Matched)                                    // both accepted, no proposal
 	if got := h.s.MatchedProposal(); got != "" {
 		t.Errorf("matched proposal = %q, want empty", got)
@@ -256,7 +260,7 @@ func TestDeclineAndWithdraw(t *testing.T) {
 	h.ok(pkA, withdraw, Withdrawn)
 	h = newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.bad(pkB, t0+10, withdraw, ErrRejected)
+	h.bad(pkB, t0+10, withdraw, ErrVoid) // only A, ever
 	h.ok(pkA, disclose(1, ""), Disclosing)
 	h.ok(pkA, withdraw, Withdrawn)
 }
@@ -278,22 +282,17 @@ func TestTerminalStatesRejectEverything(t *testing.T) {
 			h.ok(pkB, respond(), Responded)
 			h.ok(pkA, withdraw, Withdrawn)
 		},
-		Expired: func(h *harness) {
-			h.ok(pkB, respond(), Responded)
-			if err := h.s.apply(h.msg(pkB, expires+1, acceptNoProp)); !errors.Is(err, ErrExpired) {
-				t.Fatalf("late accept: %v", err)
-			}
-		},
-	}
+	} // Expired is never folded: only StateAt reports it
 	for want, setup := range setups {
 		h := newHarness(t)
 		setup(h)
 		if h.s.State() != want || !want.Terminal() {
 			t.Fatalf("state %d, want terminal %d", h.s.State(), want)
 		}
-		msgs := []string{respond(), disclose(1, ""), acceptNoProp, declineMsg(`,"code":"busy"`), withdraw, confirmNoProp}
+		msgs := []string{respond(), acceptNoProp, declineMsg(`,"code":"busy"`), withdraw, confirmNoProp}
 		if want != Confirmed {
-			msgs = append(msgs, reveal) // reveal is the one message Confirmed still accepts
+			// Confirmed still accepts reveal and a late disclose (rules 5, 8).
+			msgs = append(msgs, reveal, disclose(1, ""))
 		}
 		for _, c := range msgs {
 			for _, who := range []string{pkA, pkB} {
@@ -311,8 +310,8 @@ func TestTerminalStatesRejectEverything(t *testing.T) {
 func TestMessageCap(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
-	h.s.counts[1] = MaxMessages // white-box: valid play cannot reach 16
-	h.bad(pkB, t0+10, disclose(1, ""), ErrRejected)
+	h.s.counts[1] = MaxMessages                 // white-box: valid play cannot reach 16
+	h.bad(pkB, t0+10, disclose(1, ""), ErrVoid) // final, not queued for retry
 	if c := h.s.Counts(1); c != MaxMessages {
 		t.Errorf("B count = %d", c)
 	}
@@ -330,7 +329,7 @@ func TestExpiry(t *testing.T) {
 		t.Fatal("StateAt does not report expiry by clock")
 	}
 	h.bad(pkC, expires+100, acceptNoProp, ErrNotParty) // outsider's late event must not expire
-	if err := h.s.Apply(h.msg(pkA, expires+1, acceptNoProp), expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
+	if err := h.s.Apply(h.msg(pkA, expires+1, acceptNoProp), expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Responded {
 		t.Fatalf("late accept: %v, %d", err, h.s.State())
 	}
 }
@@ -340,7 +339,7 @@ func TestExpiry(t *testing.T) {
 func newLongHarness(t *testing.T) *harness {
 	t.Helper()
 	m, err := Parse(env(1, pkA, t0, intentBody(map[string]string{
-		"offer":      `{"price":450000}`,
+		"category": `"lab"`, "offer": `{"price":450000}`,
 		"expires_at": fmt.Sprint(t0 + MaxLifetime),
 	})))
 	if err != nil {
@@ -365,7 +364,9 @@ func TestMatchedExpiry48h(t *testing.T) {
 	if got := h.s.StateAt(now + matchedTTL + 1); got != Expired {
 		t.Fatalf("StateAt past matchedAt+48h = %d, want Expired", got)
 	}
-	if err := h.s.Apply(h.msg(pkA, now+matchedTTL+1, confirmNoProp), now+matchedTTL+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
+	// Signed past the deadline: void on every replica (rule 9); the clock
+	// leaves Matched to StateAt, so an in-time confirm could still land.
+	if err := h.s.Apply(h.msg(pkA, now+matchedTTL+1, confirmNoProp), now+matchedTTL+1); !errors.Is(err, ErrVoid) || h.s.StateAt(now+matchedTTL+1) != Expired {
 		t.Fatalf("confirm past 48h: %v, state %d", err, h.s.State())
 	}
 }
@@ -381,16 +382,20 @@ func TestFutureDatedMessageIsDeferred(t *testing.T) {
 	}
 }
 
-func TestClockExpiryCannotBeUndoneByBackdating(t *testing.T) {
+// The local clock never moves the state: a message signed in time applies
+// however late it arrives, as on a replica that saw it early. A backdated
+// accept after expires_at only reaches a Matched that StateAt reports
+// Expired, so nobody can confirm it any more.
+func TestSignedTimeDecidesExpiry(t *testing.T) {
 	h := newHarness(t)
 	h.ok(pkB, respond(), Responded)
 	h.ok(pkA, acceptNoProp, Responded)
-	late := h.msg(pkB, t0+30, acceptNoProp) // backdated: created well before expiry
-	if err := h.s.Apply(late, expires+1); !errors.Is(err, ErrExpired) || h.s.State() != Expired {
-		t.Fatalf("backdated accept after expiry: %v, state %d", err, h.s.State())
+	late := h.msg(pkB, t0+30, acceptNoProp)
+	if err := h.s.Apply(late, expires+1); err != nil || h.s.State() != Matched || h.s.StateAt(expires+1) != Expired {
+		t.Fatalf("in-time accept delivered after expiry: %v, state %d", err, h.s.State())
 	}
-	if err := h.s.Apply(h.msg(pkB, t0+31, acceptNoProp), t0+40); !errors.Is(err, ErrTerminal) {
-		t.Fatalf("expiry was not persisted: %v", err)
+	if err := h.s.Apply(h.msg(pkA, expires+1, confirmNoProp), expires+1); !errors.Is(err, ErrExpired) {
+		t.Fatalf("confirm signed after expiry: %v", err)
 	}
 }
 

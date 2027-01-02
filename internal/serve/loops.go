@@ -61,8 +61,11 @@ func (l *loops) run(ctx context.Context) {
 			continue
 		}
 		stop()
+		if npub == "" { // no default identity: wait for one, don't read the store
+			continue
+		}
 		ks := l.copyKS()
-		if npub == "" || ks == nil {
+		if ks == nil {
 			continue
 		}
 		me, ok := ks.Identities[ks.DefaultIdentity]
