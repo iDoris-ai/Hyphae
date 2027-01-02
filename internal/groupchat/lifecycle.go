@@ -59,10 +59,6 @@ func cliKeys(c *cli.Command) KeyLoader {
 	}
 }
 
-func openSession(c *cli.Command) (cliSession, error) {
-	return openSessionAs(cliKeys(c), c.String("identity"), true)
-}
-
 // openSessionAs acts as nickname, the default identity when empty. Reads pass
 // secret false: a locked keystore then gives the stored public key; an open
 // one (every CLI run) still derives it from the secret key.
@@ -134,7 +130,13 @@ func verifyDelivery(sender, recipient nostr.SecretKey, envelope Envelope) (Verif
 }
 
 func createGroupCommand(c *cli.Command) (groupIDView, error) {
-	session, err := openSession(c)
+	return Create(cliKeys(c), c.String("identity"), c.String("name"), c.StringSlice("invitee"))
+}
+
+// Create is `groupchat create`: it makes the group and invites invitees,
+// handing co-located ones their invitation and queueing the rest.
+func Create(load KeyLoader, nickname, name string, invitees []string) (groupIDView, error) {
+	session, err := openSessionAs(load, nickname, true)
 	if err != nil {
 		return groupIDView{}, err
 	}
@@ -143,14 +145,14 @@ func createGroupCommand(c *cli.Command) (groupIDView, error) {
 	// gate as `agent msg` (docs/search/discover-friends.md rule 5). Validate
 	// first, so a bad name or roster spends no quota, and gate the canonical,
 	// de-duplicated invitees as one batch.
-	invitees, err := session.store.ValidateGroup(c.String("name"), session.me, c.StringSlice("invitee"))
+	canonical, err := session.store.ValidateGroup(name, session.me, invitees)
 	if err != nil {
 		return groupIDView{}, err
 	}
-	if err := messaging.ReserveStrangerSends(session.ks, session.me, invitees); err != nil {
+	if err := messaging.ReserveStrangerSends(session.ks, session.me, canonical); err != nil {
 		return groupIDView{}, err
 	}
-	draft, err := session.store.CreateGroup(c.String("name"), session.me, c.StringSlice("invitee"))
+	draft, err := session.store.CreateGroup(name, session.me, invitees)
 	if err != nil {
 		return groupIDView{}, err
 	}
@@ -222,13 +224,19 @@ func Invites(load KeyLoader, nickname, groupID string) (invitesView, error) {
 }
 
 func acceptGroupCommand(c *cli.Command) (acceptView, error) {
-	session, err := openSession(c)
+	return Accept(cliKeys(c), c.String("identity"), c.String("invite"))
+}
+
+// Accept is `groupchat accept`: the group stays pending until every member
+// has accepted.
+func Accept(load KeyLoader, nickname, inviteID string) (acceptView, error) {
+	session, err := openSessionAs(load, nickname, true)
 	if err != nil {
 		return acceptView{}, err
 	}
 	defer session.db.Close()
 	var groupID, inviteState, groupState, invitee string
-	err = session.store.db.QueryRow(`SELECT i.group_id, i.state, g.state, i.invitee_npub FROM groupchat_invites i JOIN groupchat_groups g ON g.local_npub = i.local_npub AND g.group_id = i.group_id WHERE i.local_npub = ? AND i.invite_id = ?`, session.me, c.String("invite")).Scan(&groupID, &inviteState, &groupState, &invitee)
+	err = session.store.db.QueryRow(`SELECT i.group_id, i.state, g.state, i.invitee_npub FROM groupchat_invites i JOIN groupchat_groups g ON g.local_npub = i.local_npub AND g.group_id = i.group_id WHERE i.local_npub = ? AND i.invite_id = ?`, session.me, inviteID).Scan(&groupID, &inviteState, &groupState, &invitee)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -241,7 +249,7 @@ func acceptGroupCommand(c *cli.Command) (acceptView, error) {
 		}
 		return acceptView{GroupID: groupID, State: string(StateActive)}, nil
 	}
-	env, err := session.store.AcceptInvite(c.String("invite"), session.me)
+	env, err := session.store.AcceptInvite(inviteID, session.me)
 	if err != nil {
 		return acceptView{}, userInputError(err)
 	}

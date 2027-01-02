@@ -135,24 +135,30 @@ var retryCmd = &cli.Command{
 }
 
 func retryCommand(c *cli.Command) (FanoutReport, error) {
-	if err := requireGroupID(c.String("group-id")); err != nil {
+	return Retry(cliKeys(c), c.String("identity"), c.String("group-id"), c.String("logical-id"), c.String("recipient"))
+}
+
+// Retry is `groupchat retry`: it requeues recipient, or every failed
+// recipient when empty, of one frozen send through new queue ids.
+func Retry(load KeyLoader, nickname, groupID, logicalID, recipient string) (FanoutReport, error) {
+	if err := requireGroupID(groupID); err != nil {
 		return FanoutReport{}, err
 	}
-	if err := requireLogicalID(c.String("logical-id")); err != nil {
+	if err := requireLogicalID(logicalID); err != nil {
 		return FanoutReport{}, err
 	}
-	session, err := openSession(c)
+	session, err := openSessionAs(load, nickname, true)
 	if err != nil {
 		return FanoutReport{}, err
 	}
 	defer session.db.Close()
-	key := FanoutKey{LocalNpub: session.me, GroupID: c.String("group-id"), EnvelopeType: EnvelopeMessage, SendKey: c.String("logical-id")}
+	key := FanoutKey{LocalNpub: session.me, GroupID: groupID, EnvelopeType: EnvelopeMessage, SendKey: logicalID}
 	// Look the send up first so only "no such logical id" becomes a user error;
 	// a sql.ErrNoRows surfacing later inside RequeueFailed stays internal.
 	if _, err := session.store.LoadFanoutReport(key); err != nil {
 		return FanoutReport{}, unknownLogicalError(err, key)
 	}
-	return session.store.RequeueFailed(key, c.String("recipient"))
+	return session.store.RequeueFailed(key, recipient)
 }
 
 type statusView struct {
