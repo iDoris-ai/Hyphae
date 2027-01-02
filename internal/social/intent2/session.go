@@ -64,11 +64,12 @@ var (
 	// refuses, or with full terms once the chain moved past its opening
 	// proposal; a second accept of the current proposal; a confirm in Matched
 	// of another proposal, a second one, or signed after the Matched deadline
-	// (rule 9); a second reveal; a decline or withdraw by a side that
-	// confirmed or whose first confirm is canonically earlier (even one still
-	// waiting for Matched), or in Matched signed after the deadline; a
-	// withdraw by B. (A countering its own current proposal is not void but
-	// "not yet": B's counter of the same base makes it a crossing A wins.)
+	// (rule 9); a second reveal, or one with a field that is not reveal-only;
+	// a decline or withdraw by a side that confirmed or whose first confirm is
+	// canonically earlier (even one still waiting for Matched), or in Matched
+	// signed after the deadline; a withdraw by B. (A countering its own
+	// current proposal is not void but "not yet": B's counter of the same base
+	// makes it a crossing A wins.)
 	ErrVoid = errors.New("intent2: message is void")
 )
 
@@ -320,9 +321,9 @@ func (s *Session) Apply(m Message, now int64) error {
 				}
 			}
 		}
-	case *Reveal: // only in Confirmed, once per side; state does not change
+	case *Reveal: // only in Confirmed, once per side, only reveal-only fields; state does not change
 		if s.state == Confirmed {
-			never = s.revealed[side] != nil
+			never = s.revealed[side] != nil || !s.revealOK(b.Fields)
 			if ok = !never; ok {
 				s.revealed[side] = cloneFields(b.Fields)
 			}
@@ -361,12 +362,20 @@ func (s *Session) Apply(m Message, now int64) error {
 // late it arrives, and a late one is void on every replica.
 func (s *Session) lateInMatched(at int64) bool { return s.state == Matched && at > s.Deadline() }
 
-// fieldsOK: every disclosed key is in the card's dictionary, neither sensitive
-// nor reveal-only, with a value that passes CheckValue (vacuous for an unknown
-// scenario). It depends only on the message and the card.
+// fieldsOK: every disclosed key is an offer field of the card's dictionary
+// (not terms-only), neither sensitive nor reveal-only, with a value that passes
+// CheckValue (vacuous for an unknown scenario). It depends only on the message and the card.
 func (s *Session) fieldsOK(fields map[string]any) bool {
 	return s.allOK(fields, func(k string, sp FieldSpec, v any) bool {
-		return !sp.Sensitive && !sp.RevealOnly && s.sc.CheckValue(k, v) == nil
+		return sp.Offer && !sp.Sensitive && !sp.RevealOnly && s.sc.CheckValue(k, v) == nil
+	})
+}
+
+// revealOK: every revealed key is reveal-only in the card's dictionary (level
+// confirmed), with a valid value; anything else voids the reveal on both replicas.
+func (s *Session) revealOK(fields map[string]any) bool {
+	return s.allOK(fields, func(k string, sp FieldSpec, v any) bool {
+		return sp.RevealOnly && !sp.Sensitive && s.sc.CheckValue(k, v) == nil
 	})
 }
 

@@ -453,7 +453,8 @@ func TestEarlyConfirmAppliesBeforeDeadline(t *testing.T) {
 	resp := `{"v":2,"type":"respond","intent":"` + id + `","fields":{"split":"aa"},"via":"agent"}`
 	acc := `{"v":2,"type":"accept","intent":"` + id + `"}`
 	conf := `{"v":2,"type":"confirm","intent":"` + id + `"}`
-	reveal := `{"v":2,"type":"reveal","intent":"` + id + `","fields":{"k":"v"}}`
+	// meal has no reveal-only field, so the late message is a disclose (also accepted in Confirmed).
+	reveal := `{"v":2,"type":"disclose","intent":"` + id + `","round":1,"fields":{"split":"aa"}}`
 	late := now + 3*86400
 	f := SessionFile{Intent: raw, IntentObservedAt: int64(now), Side: 1,
 		Peer: alice.Public().Hex(), Responder: bob.Public().Hex(), IID: strings.Repeat("ef", 16),
@@ -468,11 +469,11 @@ func TestEarlyConfirmAppliesBeforeDeadline(t *testing.T) {
 	if s, err := Replay(f, int64(now+200)); err != nil || s.State() != intent2.Confirmed {
 		t.Fatalf("time passed: state %v err %v, want Confirmed", s.State(), err)
 	}
-	// A's reveal arrives days later; the confirm must not be judged at that time.
+	// A's late disclose arrives days later; the confirm must not be judged at that time.
 	f.Log = append(f.Log, entry(t, mustMessage(t, alice, bob.Public(), reveal, late), reveal, late))
 	s, err := Replay(f, int64(late))
-	if err != nil || s.State() != intent2.Confirmed || s.Revealed(0) == nil {
-		t.Fatalf("state %v revealed %v err %v, want Confirmed with A's reveal", s.State(), s.Revealed(0), err)
+	if err != nil || s.State() != intent2.Confirmed || s.View(0)["split"] != "aa" {
+		t.Fatalf("state %v view %v err %v, want Confirmed with A's late disclose", s.State(), s.View(0), err)
 	}
 }
 

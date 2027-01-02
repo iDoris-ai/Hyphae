@@ -81,9 +81,10 @@ func fieldsFromRecord(rec *intent2.Record, keys []string, stage string) (map[str
 		if !ok {
 			return nil, fmt.Errorf("field %q is not in the record", k)
 		}
-		// inferred fields fail CheckOutgoing below; others must be in the dictionary,
-		// not sensitive, and not reveal-only (those go out only in a reveal)
-		if sp, ok := scenarioOf(rec).Fields[k]; fd.Src != "inferred" && (!ok || sp.Sensitive || sp.RevealOnly) {
+		// inferred fields fail CheckOutgoing below; others must be offer fields of
+		// the dictionary: not terms-only (those go out only in a propose), not
+		// sensitive, and not reveal-only (those go out only in a reveal)
+		if sp, ok := scenarioOf(rec).Fields[k]; fd.Src != "inferred" && (!ok || !sp.Offer || sp.Sensitive || sp.RevealOnly) {
 			return nil, fmt.Errorf("field %q is not a sendable key of %s", k, rec.Category)
 		}
 		fields[k] = fd.Val
