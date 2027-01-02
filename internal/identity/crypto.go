@@ -128,6 +128,15 @@ func verifyMasterKey(verificationB64 string, key [32]byte) (ok bool, isLegacy bo
 	return false, false
 }
 
+// KeyMatches reports whether mem's master key unlocks disk, without scrypt.
+func KeyMatches(disk, mem *types.KeyStore) bool {
+	if !disk.Encrypted || !mem.Encrypted || mem.MasterKey == nil {
+		return !disk.Encrypted && !mem.Encrypted
+	}
+	ok, _ := verifyMasterKey(disk.Verification, *mem.MasterKey)
+	return ok
+}
+
 // unlockKeyStore derives the master key and verifies it against the stored verification token
 func unlockKeyStore(ks *types.KeyStore, password string) error {
 	return unlockKeyStoreMemory(ks, password)

@@ -2,7 +2,6 @@ package intentcli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -61,9 +60,14 @@ func syncCmd() *cli.Command {
 				if err == nil {
 					var key intent2.Key
 					if key, err = e.route(msg, other, ev.PubKey.Hex() == e.meHex); err == nil {
-						before := logLen(e.sk, key)
-						if err = AppendEvent(e.sk, key, ev, opened.Content, now); err == nil {
-							touched[key] = append(touched[key], newTypes(e.sk, key, before)...)
+						var added, evicted bool
+						if added, evicted, err = appendEvent(e.sk, key, ev, opened.Content, now); err == nil {
+							if added {
+								touched[key] = append(touched[key], msg.Type)
+							}
+							if evicted {
+								unlogged[key] = true // a full log dropped a message seen
+							}
 						} else {
 							unlogged[key] = true // a message of this session is missing locally
 						}
@@ -183,24 +187,6 @@ func logLen(sk nostr.SecretKey, key intent2.Key) int {
 		return 0
 	}
 	return len(f.Log)
-}
-
-// newTypes lists the message types appended to the session log after before.
-func newTypes(sk nostr.SecretKey, key intent2.Key, before int) []string {
-	f, err := LoadSession(sk, key)
-	if err != nil || len(f.Log) <= before {
-		return nil
-	}
-	var out []string
-	for _, ent := range f.Log[before:] {
-		var h struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(ent.Plain, &h) == nil {
-			out = append(out, h.Type)
-		}
-	}
-	return out
 }
 
 // sessionReport renders one session for sync output: state, new message types,

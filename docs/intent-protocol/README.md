@@ -56,4 +56,4 @@ Jason 定了 1、2、6、7，其余由 Claude 按建议值拍板；体验后可�
 13. **默认授权**：约饭、二手 `auto = accept`，交友最高 `disclose`。
 14. **实现顺序**：三个场景一起进体验版（字典是数据，成本低），体验重点是二手和约饭。
 
-体验版范围和切分见 [03-trial-plan.md](03-trial-plan.md)。
+体验版范围和切分见 [03-trial-plan.md](03-trial-plan.md)，上手步骤见 [04-trial-guide.md](04-trial-guide.md)。
