@@ -32,6 +32,9 @@ type vault struct {
 	reason   string // why the keystore is locked
 	closed   bool   // set at shutdown; no keystore access after it
 	pending  bool   // a first-start migration is pending: no keystore to unlock yet
+	// migrating mirrors pending for the request path (read without mu): while
+	// set, serve refuses writes so nothing lands in a data dir the next start clears.
+	migrating atomic.Bool
 
 	// onIdentity, when set, hears the default identity's npub after every
 	// unlock or sync, and "" when the keystore locks. Called under mu.

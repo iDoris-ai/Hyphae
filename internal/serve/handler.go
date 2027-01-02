@@ -101,6 +101,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, common.ErrCodeAuth, "missing or invalid bearer token")
 		return
 	}
+	if h.vault.migrating.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/v1/unlock" {
+		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "the first-start migration of the old data is pending; writes are refused until serve restarts after the old hyphae daemon has stopped")
+		return
+	}
 	if _, pattern := h.mux.Handler(r); pattern == "" {
 		writeError(w, http.StatusNotFound, common.ErrCodeUser, "not found")
 		return
