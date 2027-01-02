@@ -252,7 +252,7 @@ func TestUnlockRequestValidation(t *testing.T) {
 		`{"password":"pw"} {}`: 400,
 		`{"password":""}`:      400,
 		`{"password":null}`:    400,
-		`{"password":"` + strings.Repeat("x", 1025) + `"}`:           400,
+		`{"password":"` + strings.Repeat("x", 4097) + `"}`:           400,
 		`{"password":"pw","x":"` + strings.Repeat("y", 1<<20) + `"}`: 413,
 		`{"password":"pw"} "` + strings.Repeat("y", 1<<20) + `"`:     413,
 	}
@@ -267,6 +267,10 @@ func TestUnlockRequestValidation(t *testing.T) {
 		if rec.Code != want || !strings.Contains(rec.Body.String(), `"user_error"`) {
 			t.Fatalf("body %.40q: %d %s", body, rec.Code, rec.Body.String())
 		}
+	}
+	// 4096 bytes, the CLI's limit, is checked against the keystore (and wrong).
+	if rec, _ := post(t, h, `{"password":"`+strings.Repeat("x", 4096)+`"}`); rec.Code != 401 {
+		t.Fatalf("4096 bytes: %d", rec.Code)
 	}
 	if rec, _ := do(t, h, "GET", "/v1/unlock", "127.0.0.1:4321", "Bearer s3cret"); rec.Code != 405 || rec.Header().Get("Allow") != "POST" {
 		t.Fatalf("GET = %d", rec.Code)

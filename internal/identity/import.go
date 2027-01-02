@@ -17,6 +17,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/bech32"
 	"github.com/iDoris-ai/hyphae/internal/audit"
 	"github.com/iDoris-ai/hyphae/internal/common"
+	"github.com/iDoris-ai/hyphae/pkg/types"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -241,34 +242,66 @@ func runImport(ctx context.Context, c *cli.Command) error {
 		}
 	}
 	if useNcrypt {
-		sk, err = nip49.Decrypt(keyLine, backupPass)
-		if err != nil {
-			// NIP-49 gives no way to tell a wrong passphrase from a corrupted
-			// string; the AEAD tag failing is by far the common case.
-			return userErr(common.ErrCodeBadBackupPassword, "failed to decrypt ncryptsec: wrong backup passphrase or corrupted backup")
+		if sk, err = DecryptNcryptsec(keyLine, backupPass); err != nil {
+			return err
 		}
 	}
-	if !secretKeyInRange(sk) {
-		return userErr(common.ErrCodeInvalidKey, "secret key is out of range (must be 1 <= k < n)")
-	}
-	identity, err := ImportIdentityWithPassword(ks, nickname, password, sk, c.Bool("default"))
+	view, err := ImportKeyView(ks, nickname, password, sk, c.Bool("default"))
 	if err != nil {
 		return err
-	}
-	if err := audit.LogAction(nickname, audit.ActionIdentityCreated, map[string]any{"npub": identity.Npub, "imported": true}); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: audit log failed: %v\n", err)
 	}
 
 	if !ks.Encrypted {
 		fmt.Fprintln(os.Stderr, plaintextKeystoreWarning)
 	}
 
-	type importOutput struct {
-		Nickname string `json:"nickname"`
-		Npub     string `json:"npub"`
-	}
-	common.Emit(jsonMode, importOutput{Nickname: nickname, Npub: identity.Npub}, func() {
-		fmt.Printf("Imported identity '%s'\n   Npub: %s\n", nickname, identity.Npub)
+	common.Emit(jsonMode, view, func() {
+		fmt.Printf("Imported identity '%s'\n   Npub: %s\n", nickname, view.Npub)
 	})
 	return nil
+}
+
+// ImportView is the `identity import --json` data.
+type ImportView struct {
+	Nickname string `json:"nickname"`
+	Npub     string `json:"npub"`
+}
+
+// DecryptNcryptsec checks a NIP-49 backup's structure, then decrypts it with
+// backupPass, with the error codes of `identity import --ncryptsec-stdin`.
+func DecryptNcryptsec(ncryptsec, backupPass string) (nostr.SecretKey, error) {
+	if err := ValidateNcryptsec(ncryptsec); err != nil {
+		return nostr.SecretKey{}, err
+	}
+	sk, err := nip49.Decrypt(ncryptsec, backupPass)
+	if err != nil {
+		// NIP-49 gives no way to tell a wrong passphrase from a corrupted
+		// string; the AEAD tag failing is by far the common case.
+		return nostr.SecretKey{}, common.NewExitError(common.ErrCodeBadBackupPassword, errors.New("failed to decrypt ncryptsec: wrong backup passphrase or corrupted backup"))
+	}
+	return sk, nil
+}
+
+// ValidateNcryptsec checks a NIP-49 backup's structure (invalid_key).
+func ValidateNcryptsec(ncryptsec string) error {
+	if err := validateNcryptsecStructure(ncryptsec); err != nil {
+		return common.NewExitError(common.ErrCodeInvalidKey, err)
+	}
+	return nil
+}
+
+// ImportKeyView stores sk as nickname in the (unlocked) keystore and returns
+// the `identity import` data.
+func ImportKeyView(ks *types.KeyStore, nickname, password string, sk nostr.SecretKey, makeDefault bool) (ImportView, error) {
+	if !secretKeyInRange(sk) {
+		return ImportView{}, common.NewExitError(common.ErrCodeInvalidKey, errors.New("secret key is out of range (must be 1 <= k < n)"))
+	}
+	identity, err := ImportIdentityWithPassword(ks, nickname, password, sk, makeDefault)
+	if err != nil {
+		return ImportView{}, err
+	}
+	if err := audit.LogAction(nickname, audit.ActionIdentityCreated, map[string]any{"npub": identity.Npub, "imported": true}); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: audit log failed: %v\n", err)
+	}
+	return ImportView{Nickname: nickname, Npub: identity.Npub}, nil
 }
