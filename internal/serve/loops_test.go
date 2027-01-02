@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,5 +159,25 @@ func TestServeLoopsLogNoMessageContent(t *testing.T) {
 	store, _ := messaging.GetStore()
 	if got, err := store.GetInbox(me.Npub, 10); err != nil || len(got) != 1 || got[0].Plaintext != secret {
 		t.Fatalf("stored: %v %+v", err, got) // stored, just not logged
+	}
+}
+
+// Unlocked without a default identity, the vault offers "" and every keystore
+// copy re-offers it; the loops must wait, not spin reading the store.
+func TestLoopsIdleWithoutDefaultIdentity(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var l *loops
+	var calls atomic.Int64
+	l = startLoops(ctx, func() *types.KeyStore {
+		calls.Add(1)
+		l.offer("") // what the vault's sync does on every read
+		return &types.KeyStore{Identities: map[string]*types.Identity{}}
+	})
+	l.offer("")
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-l.done
+	if n := calls.Load(); n > 1 {
+		t.Fatalf("keystore copied %d times in 100ms with no default identity", n)
 	}
 }
