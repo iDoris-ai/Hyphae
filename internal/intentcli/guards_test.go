@@ -550,12 +550,11 @@ func TestConfirmedSessionsRefuseWithdrawAndASecondConfirm(t *testing.T) {
 	out, err := runIntent(t, addRelay("sync", "--as", "alice")...)
 	require.NoError(t, err)
 	require.Equal(t, "confirmed", out["sessions"].([]any)[0].(map[string]any)["state"])
-	_, err = runIntent(t, addRelay("withdraw", intentID, "--as", "alice")...)
-	require.ErrorContains(t, err, "confirmed by both sides: withdraw no longer applies")
-	require.Equal(t, common.ErrCodeUser, exitCode(t, err))
+	// A withdraw after both confirmed takes the card down (#456 F4); that is
+	// TestWithdrawAfterConfirmTakesTheCardDown.
 
-	// Neither withdraw sent a message or a card tombstone; only bob's confirm
-	// and alice's reveal were published in between.
+	// The refused withdraw sent no message and no card tombstone; only bob's
+	// confirm and alice's reveal were published in between.
 	memMu.Lock()
 	defer memMu.Unlock()
 	for _, ev := range memEvents[before:] {
