@@ -88,6 +88,10 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 	if ctx.Err() != nil {
 		return nil // stopped before listening: never report ready
 	}
+	pending := false // a pending first-start migration keeps the keystore locked
+	if dir, err := dataroot.Dir(); err == nil {
+		pending = migrateLegacy(dir) // before the keystore is read and before listening
+	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -107,7 +111,15 @@ func run(ctx context.Context, port int, secret string, root *cli.Command) error 
 	// request touches the keystore after a successor may hold the lock; the
 	// wait is bounded because a CLI writer can hold the keystore flock.
 	v.mu.Lock()
-	go func() { defer v.mu.Unlock(); v.autoUnlockLocked() }()
+	go func() {
+		defer v.mu.Unlock()
+		if pending {
+			v.pending = true
+			v.reason = "the first-start migration of the old data is pending; restart serve once the old hyphae daemon has stopped"
+			return
+		}
+		v.autoUnlockLocked()
+	}()
 	defer func() {
 		closed := make(chan struct{})
 		go func() { v.mu.Lock(); v.closed = true; v.mu.Unlock(); close(closed) }()
