@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,10 +111,38 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, common.ErrCodeUser, "not found")
 		return
 	}
-	h.mux.ServeHTTP(w, r)
+	// Buffered, so no handler writes to the client while it holds the
+	// vault lock: a client that stops reading cannot stall other requests.
+	bw := &bufferedWriter{ResponseWriter: w}
+	h.mux.ServeHTTP(bw, r)
+	w.WriteHeader(cmp.Or(bw.status, http.StatusOK))
+	_, _ = w.Write(bw.body.Bytes())
 }
 
-// decodeJSON reads one JSON value, no unknown fields; else answers 415/413/400.
+// bufferedWriter keeps the status and body until the handler returns;
+// headers go straight to the real writer, which sends nothing before
+// WriteHeader.
+type bufferedWriter struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedWriter) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedWriter) Write(p []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	return b.body.Write(p)
+}
+
+// decodeJSON reads one JSON value, no unknown fields, and for a struct dst
+// only distinct keys that equal its json names exactly (encoding/json would
+// match them case-insensitively and keep the last duplicate); else answers
+// 415/413/400.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	// A JSON content type forces a CORS preflight, so a web page cannot
 	// post guesses when serve runs without a launch secret.
@@ -120,14 +150,19 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeError(w, http.StatusUnsupportedMediaType, common.ErrCodeUser, "Content-Type must be application/json")
 		return false
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	err := dec.Decode(dst)
+	data, err := io.ReadAll(r.Body)
 	if err == nil {
-		if err = dec.Decode(&struct{}{}); err == io.EOF {
-			err = nil
-		} else if err == nil {
-			err = errors.New("trailing data")
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err = dec.Decode(dst); err == nil {
+			if err = dec.Decode(&struct{}{}); err == io.EOF {
+				err = nil
+			} else if err == nil {
+				err = errors.New("trailing data")
+			}
+		}
+		if err == nil && !exactKeys(data, dst) {
+			err = errors.New("duplicate or case-variant key")
 		}
 	}
 	var tooBig *http.MaxBytesError
@@ -138,6 +173,41 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeError(w, http.StatusBadRequest, common.ErrCodeUser, "body must be one JSON object with only the documented fields")
 	}
 	return err == nil
+}
+
+// exactKeys reports whether a top-level JSON object in data has distinct keys
+// that are each exactly a json name of dst's struct type. Non-objects (null)
+// and non-struct dst pass; Decode has already checked their shape. Only the
+// top level is checked, and embedded structs are not expanded: request bodies
+// are flat structs, and a nested one needs this extended first.
+func exactKeys(data []byte, dst any) bool {
+	t := reflect.TypeOf(dst)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); t.Kind() != reflect.Struct || err != nil || tok != json.Delim('{') {
+		return err == nil
+	}
+	names := map[string]bool{}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if f.IsExported() && name != "-" {
+			names[cmp.Or(name, f.Name)] = true
+		}
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		key, _ := tok.(string)
+		var skip json.RawMessage
+		if err != nil || seen[key] || !names[key] || dec.Decode(&skip) != nil {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
 }
 
 // unlock handles POST /v1/unlock {"password":"..."}.
@@ -246,6 +316,10 @@ func reply(w http.ResponseWriter) func(any, error) {
 			return
 		}
 		res := common.ErrorResult(err)
+		var exists *identity.IdentityExistsError
+		if res.Error == common.ErrCodeOther && errors.As(err, &exists) {
+			res.Error = common.ErrCodeNicknameExists // an expected failure, not a 500
+		}
 		writeJSON(w, cmp.Or(statusFor[res.Error], http.StatusInternalServerError), res)
 	}
 }

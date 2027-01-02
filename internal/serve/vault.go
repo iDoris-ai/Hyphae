@@ -163,13 +163,16 @@ func (v *vault) withUnlocked(w http.ResponseWriter, fn func(ks *types.KeyStore, 
 		writeError(w, http.StatusServiceUnavailable, common.ErrCodeOther, "serve is shutting down")
 		return
 	}
-	v.syncLocked()
+	if v.syncLocked() != nil {
+		writeError(w, http.StatusInternalServerError, common.ErrCodeOther, "keystore could not be read")
+		return
+	}
 	if v.ks == nil {
 		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore is locked: "+v.reason)
 		return
 	}
 	fn(v.ks, v.password)
-	v.syncLocked()
+	_ = v.syncLocked() // on error the next call refuses
 }
 
 // unlockedCopy returns a private copy of the unlocked keystore, for work that
@@ -201,8 +204,7 @@ func (v *vault) copyUnlocked() *types.KeyStore {
 	if v.closed {
 		return nil
 	}
-	v.syncLocked()
-	if v.ks == nil {
+	if v.syncLocked() != nil || v.ks == nil {
 		return nil
 	}
 	disk, err := identity.LoadKeyStore()
@@ -229,21 +231,28 @@ func (v *vault) withDisk(w http.ResponseWriter, fn func(ks *types.KeyStore)) {
 		reply(w)(nil, fmt.Errorf("failed to load keystore: %w", err))
 		return
 	case !ks.StoreExists: // serve creates it encrypted; never write a plaintext one
-		v.syncLocked()
+		_ = v.syncLocked()
 		writeError(w, http.StatusLocked, common.ErrCodeKeystoreLocked, "keystore does not exist")
 		return
 	}
 	fn(ks)
-	v.syncLocked() // keeps /health's identity current
+	_ = v.syncLocked() // keeps /health's identity current
 }
 
 // syncLocked reloads the unlocked keystore from disk, keeping the key while it
 // still opens it and locking when another process changed the password or
-// removed the keystore. The caller holds mu.
-func (v *vault) syncLocked() {
+// removed the keystore. A read error is returned, so the caller refuses
+// instead of using a key the disk may no longer accept (fail closed); /health
+// reports locked until a later sync reads the keystore again. The caller
+// holds mu.
+func (v *vault) syncLocked() error {
+	if v.ks == nil {
+		return nil
+	}
 	disk, err := identity.LoadKeyStore()
-	if v.ks == nil || err != nil {
-		return
+	if err != nil {
+		v.status.Store(&lockStatus{locked: true})
+		return err
 	}
 	if !disk.StoreExists || !identity.KeyMatches(disk, v.ks) {
 		v.ks, v.password, v.reason = nil, "", "the keystore password changed on disk; POST /v1/unlock with the new one"
@@ -254,10 +263,11 @@ func (v *vault) syncLocked() {
 		if v.onIdentity != nil {
 			v.onIdentity("")
 		}
-		return
+		return nil
 	}
 	disk.MasterKey = v.ks.MasterKey
 	v.setUnlockedLocked(disk, v.password)
+	return nil
 }
 
 func newPassword() (string, error) {

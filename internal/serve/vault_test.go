@@ -366,3 +366,64 @@ func TestWithUnlocked(t *testing.T) {
 		t.Fatal("fn not called once unlocked")
 	}
 }
+
+// A keystore read error during the stale-key check refuses the request
+// instead of running fn with a key the disk may no longer accept.
+func TestWithUnlockedFailsClosedOnReadError(t *testing.T) {
+	h, v := unlockedHandler(t)
+	if err := os.WriteFile(filepath.Join(identity.GetKeyStorePath(), identity.KeyStoreFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	v.withUnlocked(rec, func(*types.KeyStore, string) { t.Fatal("fn ran on an unreadable keystore") })
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), identity.GetKeyStorePath()) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if v.copyUnlocked() != nil {
+		t.Fatal("copyUnlocked returned a keystore it could not re-read")
+	}
+	if _, body := call(t, h, "GET", "/health", "", "-", ""); !strings.Contains(body, `"locked":true`) {
+		t.Fatalf("/health while the keystore is unreadable: %s", body)
+	}
+	if code, body := call(t, h, "POST", "/v1/identities", "application/json", "", `{"nickname":"bob"}`); code != 500 || !strings.Contains(body, "keystore could not be read") {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
+// blockingWriter blocks the first Write until release is closed.
+type blockingWriter struct {
+	*httptest.ResponseRecorder
+	writing, release chan struct{}
+	once             sync.Once
+}
+
+func (b *blockingWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.writing); <-b.release })
+	return b.ResponseRecorder.Write(p)
+}
+
+// A client that stops reading must not hold the vault lock: the response is
+// written only after the handler has released it.
+func TestResponseWrittenOutsideVaultLock(t *testing.T) {
+	h, v := unlockedHandler(t)
+	bw := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), writing: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest("POST", "/v1/identities", strings.NewReader(`{"nickname":"bob"}`))
+		req.Host = "127.0.0.1:4321"
+		req.Header.Set("Authorization", "Bearer s3cret")
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(bw, req)
+	}()
+	<-bw.writing
+	free := v.mu.TryLock()
+	if free {
+		v.mu.Unlock()
+	}
+	close(bw.release)
+	<-done
+	if !free || bw.Code != 200 || !strings.Contains(bw.Body.String(), `"nickname":"bob"`) {
+		t.Fatalf("lock free during write: %v; %d %s", free, bw.Code, bw.Body.String())
+	}
+}
