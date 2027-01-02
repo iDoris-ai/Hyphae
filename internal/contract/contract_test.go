@@ -83,13 +83,13 @@ func TestContractShape(t *testing.T) {
 	if len(got) != len(keys) {
 		t.Fatalf("keys = %v", got)
 	}
-	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.5" || d["binary_version"] != "test-1" {
+	if d["name"] != "hyphae-cli" || d["contract_version"] != "1.7" || d["binary_version"] != "test-1" {
 		t.Fatalf("scalars: %v", d)
 	}
 	if !reflect.DeepEqual(d["global_flags"], []any{"--json"}) {
 		t.Fatalf("global_flags = %v", d["global_flags"])
 	}
-	if !reflect.DeepEqual(d["provides"], []any{"nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}) {
+	if !reflect.DeepEqual(d["provides"], []any{"message-in", "nostr-dm", "nostr-friend", "nostr-group", "nostr-identity", "nostr-relay"}) {
 		t.Fatalf("provides = %v", d["provides"])
 	}
 	want := []any{map[string]any{"category": "date", "pv": 1.0}, map[string]any{"category": "meal", "pv": 1.0},
@@ -100,8 +100,8 @@ func TestContractShape(t *testing.T) {
 }
 
 func TestContractCommandsWalkRealTree(t *testing.T) {
-	var d contractData
-	var env struct{ Data contractData }
+	var d Data
+	var env struct{ Data Data }
 	if err := json.Unmarshal(run(t, testRoot(), "contract", "--json"), &env); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func sortedStrings(s []string) bool {
 
 func TestContractPicksUpNewSubcommand(t *testing.T) {
 	extra := &cli.Command{Name: "brand-new", Flags: []cli.Flag{&cli.IntFlag{Name: "zzz"}}}
-	var env struct{ Data contractData }
+	var env struct{ Data Data }
 	if err := json.Unmarshal(run(t, testRoot(extra), "contract", "--json"), &env); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestContractPicksUpNewSubcommand(t *testing.T) {
 }
 
 func TestContractErrorCodesMatchCommon(t *testing.T) {
-	var env struct{ Data contractData }
+	var env struct{ Data Data }
 	if err := json.Unmarshal(run(t, testRoot(), "contract", "--json"), &env); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestContractDeterministicAndEnvJSON(t *testing.T) {
 		t.Fatalf("env JSON mode differs: %s", c)
 	}
 	t.Setenv("HYPHAE_OUTPUT", "")
-	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.5") {
+	if h := run(t, testRoot(), "contract"); strings.HasPrefix(string(h), "{") || !strings.Contains(string(h), "hyphae-cli contract 1.7") {
 		t.Fatalf("human mode: %s", h)
 	}
 }
@@ -216,7 +216,7 @@ func TestContractBinary(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr: %s", stderr.String())
 	}
-	var env struct{ Data contractData }
+	var env struct{ Data Data }
 	dec := json.NewDecoder(&stdout)
 	if err := dec.Decode(&env); err != nil || dec.More() {
 		t.Fatalf("not exactly one document: %v", err)
@@ -231,7 +231,7 @@ func TestContractBinary(t *testing.T) {
 	for _, c := range env.Data.Commands {
 		seen[c.Path] = true
 	}
-	for _, p := range []string{"identity export", "identity import", "contract", "agent msg", "daemon"} {
+	for _, p := range []string{"identity export", "identity import", "contract", "agent msg", "daemon", "serve"} {
 		if !seen[p] {
 			t.Errorf("real tree lacks %q", p)
 		}

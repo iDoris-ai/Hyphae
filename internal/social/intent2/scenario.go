@@ -113,11 +113,12 @@ func dateSc() Scenario {
 		}}
 }
 
-// scenarios builds every dictionary, sorted by category then pv.
+// scenarios builds every dictionary, in this order (category then pv);
+// TestContractShape pins it.
 var scenarios = []func() Scenario{dateSc, mealSc, tradeSc}
 
 // Supported lists the (category, pv) pairs this package has dictionaries for,
-// sorted by category then pv.
+// in the order of scenarios.
 func Supported() []ScenarioID {
 	out := []ScenarioID{}
 	for _, mk := range scenarios {

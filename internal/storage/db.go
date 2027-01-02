@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -11,7 +12,8 @@ import (
 
 	"github.com/iDoris-ai/hyphae/internal/identity"
 	"github.com/iDoris-ai/hyphae/pkg/types"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // DB is the global database instance
@@ -46,7 +48,7 @@ func OpenDB() (*sql.DB, error) {
 	}
 
 	// Enable WAL mode for better concurrency
-	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
+	if err := enableWAL(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to enable WAL mode: %w", err)
 	}
@@ -59,6 +61,25 @@ func OpenDB() (*sql.DB, error) {
 
 	return db, nil
 }
+
+// enableWAL switches the database file to WAL; the mode persists in the file.
+// The switch needs an exclusive lock, and SQLite answers SQLITE_BUSY without
+// waiting for busy_timeout while another connection holds a lock it must
+// upgrade past (several handles opening a new database at once), so a busy
+// switch is retried for up to walWait.
+func enableWAL(db *sql.DB) error {
+	deadline := time.Now().Add(walWait)
+	for {
+		_, err := db.Exec("PRAGMA journal_mode = WAL")
+		var se *sqlite.Error
+		if err == nil || !errors.As(err, &se) || se.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+var walWait = 5 * time.Second
 
 // InitDB initializes the SQLite database and assigns it to the legacy singleton.
 func InitDB() (*sql.DB, error) {

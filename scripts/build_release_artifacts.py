@@ -206,6 +206,11 @@ def write_archive(output: Path, source: Path, hyphae: Path, relay: Path) -> None
         "hyphae": hyphae,
         "hyphae-relay": relay,
     }
+    write_tar_gz(output, members, executables=("hyphae", "hyphae-relay"))
+
+
+def write_tar_gz(output: Path, members: dict[str, Path], executables: tuple[str, ...]) -> None:
+    """Deterministic tar.gz: sorted plain USTAR file entries, no directories, mtime/owner zeroed, gzip mtime 0."""
     with output.open("wb") as raw:
         with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as gz:
             with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
@@ -218,7 +223,7 @@ def write_archive(output: Path, source: Path, hyphae: Path, relay: Path) -> None
                     info.gid = 0
                     info.uname = ""
                     info.gname = ""
-                    info.mode = 0o755 if name in ("hyphae", "hyphae-relay") else 0o644
+                    info.mode = 0o755 if name in executables else 0o644
                     with path.open("rb") as stream:
                         archive.addfile(info, stream)
 

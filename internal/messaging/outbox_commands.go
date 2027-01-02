@@ -44,7 +44,14 @@ var outboxListCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		jsonMode := common.JSONMode(c)
+		if common.JSONMode(c) {
+			entries, err := OutboxListData(c.Bool("failed-only"))
+			if err != nil {
+				return err
+			}
+			common.Emit(true, entries, nil)
+			return nil
+		}
 		ob, err := LoadOutbox()
 		if err != nil {
 			return fmt.Errorf("failed to load outbox: %w", err)
@@ -70,21 +77,6 @@ var outboxListCmd = &cli.Command{
 		idCount := make(map[string]int, len(ob.Entries))
 		for _, e := range ob.Entries {
 			idCount[e.ID]++
-		}
-		if jsonMode {
-			result := make([]outboxListEntry, 0, len(entries))
-			for _, e := range entries {
-				result = append(result, outboxListEntry{
-					ID: displayOutboxID(e.ID), RecipientNpub: e.RecipientNpub,
-					Relays: nonNilStrings(e.Relays), Status: e.Status,
-					RetryCount: e.RetryCount, MaxRetries: e.MaxRetries,
-					CreatedAt: e.CreatedAt, LastAttempt: e.LastAttempt,
-					DuplicateID: idCount[e.ID] > 1,
-					Stuck:       e.Status == "pending" && e.RetryCount >= e.MaxRetries,
-				})
-			}
-			common.Emit(true, result, nil)
-			return nil
 		}
 		if len(entries) == 0 {
 			fmt.Println("📭 Outbox is empty (or nothing matches --failed-only)")
@@ -116,6 +108,40 @@ var outboxListCmd = &cli.Command{
 		w.Flush()
 		return nil
 	},
+}
+
+// OutboxListData is the data of `storage outbox list --json`; failedOnly keeps
+// entries that are failed or stuck pending with retries exhausted.
+func OutboxListData(failedOnly bool) ([]outboxListEntry, error) {
+	ob, err := LoadOutbox()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	// Outbox entries are keyed by ID for status/retry updates
+	// (UpdateOutboxStatus/IncrementOutboxRetry), but IDs are not
+	// guaranteed unique -- an event that failed to sign keeps a
+	// zero-value ID, and every such entry collides on the same ID.
+	// Flagging duplicates here is what makes that visible instead of
+	// a silent footgun.
+	idCount := make(map[string]int, len(ob.Entries))
+	for _, e := range ob.Entries {
+		idCount[e.ID]++
+	}
+	result := make([]outboxListEntry, 0, len(ob.Entries))
+	for _, e := range ob.Entries {
+		if failedOnly && !isFailedOrStuck(e) {
+			continue
+		}
+		result = append(result, outboxListEntry{
+			ID: displayOutboxID(e.ID), RecipientNpub: e.RecipientNpub,
+			Relays: nonNilStrings(e.Relays), Status: e.Status,
+			RetryCount: e.RetryCount, MaxRetries: e.MaxRetries,
+			CreatedAt: e.CreatedAt, LastAttempt: e.LastAttempt,
+			DuplicateID: idCount[e.ID] > 1,
+			Stuck:       e.Status == "pending" && e.RetryCount >= e.MaxRetries,
+		})
+	}
+	return result, nil
 }
 
 type outboxListEntry struct {
@@ -171,57 +197,9 @@ var outboxClearCmd = &cli.Command{
 			}
 		}
 
-		ob, err := LoadOutbox()
+		ob, toClear, retainedGroup, err := outboxClearPlan(minFailures)
 		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-		retainGroup, err := outboxRetainsGroupEvidence()
-		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-		needsQueueIDs := false
-		for _, entry := range ob.Entries {
-			if clearSkipsGroupEvidence(entry, retainGroup) {
-				continue
-			}
-			if isOutboxClearable(entry, minFailures) && entry.QueueID == "" {
-				needsQueueIDs = true
-				break
-			}
-		}
-		if needsQueueIDs {
-			ob, err = UpdateOutbox(func(latest *types.Outbox) error {
-				for i := range latest.Entries {
-					entry := &latest.Entries[i]
-					if clearSkipsGroupEvidence(*entry, retainGroup) {
-						continue
-					}
-					if isOutboxClearable(*entry, minFailures) && entry.QueueID == "" {
-						queueID, err := newOutboxQueueID()
-						if err != nil {
-							return err
-						}
-						entry.QueueID = queueID
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("failed to prepare outbox clear snapshot: %w", err)
-			}
-		}
-
-		toClear := make([]types.OutboxEntry, 0)
-		var retainedGroup []types.OutboxEntry
-		for _, e := range ob.Entries {
-			if !isOutboxClearable(e, minFailures) {
-				continue
-			}
-			if clearSkipsGroupEvidence(e, retainGroup) {
-				retainedGroup = append(retainedGroup, e)
-				continue
-			}
-			toClear = append(toClear, e)
+			return err
 		}
 
 		if len(toClear) == 0 {
@@ -265,6 +243,83 @@ var outboxClearCmd = &cli.Command{
 		fmt.Printf("✅ Removed %d entr%s; %d remain\n", removed, plural(removed), len(updated.Entries))
 		return nil
 	},
+}
+
+// outboxClearPlan picks the entries `clear --failed` removes, first giving
+// each a queue ID so the removal cannot hit an entry enqueued since. Group
+// entries whose evidence a typed rewrite would drop are kept, in retainedGroup.
+func outboxClearPlan(minFailures int) (ob *types.Outbox, toClear, retainedGroup []types.OutboxEntry, err error) {
+	ob, err = LoadOutbox()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	retainGroup, err := outboxRetainsGroupEvidence()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to load outbox: %w", err)
+	}
+	needsQueueIDs := false
+	for _, entry := range ob.Entries {
+		if clearSkipsGroupEvidence(entry, retainGroup) {
+			continue
+		}
+		if isOutboxClearable(entry, minFailures) && entry.QueueID == "" {
+			needsQueueIDs = true
+			break
+		}
+	}
+	if needsQueueIDs {
+		ob, err = UpdateOutbox(func(latest *types.Outbox) error {
+			for i := range latest.Entries {
+				entry := &latest.Entries[i]
+				if clearSkipsGroupEvidence(*entry, retainGroup) {
+					continue
+				}
+				if isOutboxClearable(*entry, minFailures) && entry.QueueID == "" {
+					queueID, err := newOutboxQueueID()
+					if err != nil {
+						return err
+					}
+					entry.QueueID = queueID
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to prepare outbox clear snapshot: %w", err)
+		}
+	}
+
+	toClear = make([]types.OutboxEntry, 0)
+	for _, e := range ob.Entries {
+		if !isOutboxClearable(e, minFailures) {
+			continue
+		}
+		if clearSkipsGroupEvidence(e, retainGroup) {
+			retainedGroup = append(retainedGroup, e)
+			continue
+		}
+		toClear = append(toClear, e)
+	}
+	return ob, toClear, retainedGroup, nil
+}
+
+// OutboxClearData is the data of `storage outbox clear --failed --yes --json`.
+func OutboxClearData(minFailures int) (map[string]int, error) {
+	if minFailures < 1 {
+		return nil, common.NewExitError(common.ErrCodeUser, fmt.Errorf("--min-failures must be at least 1"))
+	}
+	ob, toClear, retainedGroup, err := outboxClearPlan(minFailures)
+	if err != nil {
+		return nil, err
+	}
+	if len(toClear) == 0 {
+		return clearResult(0, len(ob.Entries), len(retainedGroup)), nil
+	}
+	updated, removed, err := clearConfirmedOutboxEntries(toClear)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save outbox: %w", err)
+	}
+	return clearResult(removed, len(updated.Entries), countMatchingGroup(updated, retainedGroup)), nil
 }
 
 // isOutboxClearable decides whether an entry qualifies for `clear --failed`.
@@ -390,75 +445,87 @@ var outboxRetryCmd = &cli.Command{
 			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--timeout must be between 1 and %d seconds", maxTimeoutSeconds))
 		}
 
-		ob, err := LoadOutbox()
+		output, err := OutboxRetryData(ctx, id, time.Duration(timeoutSeconds)*time.Second, func() ([]string, error) { return common.ResolveRelays(c) })
 		if err != nil {
-			return fmt.Errorf("failed to load outbox: %w", err)
-		}
-
-		// `list` displays IDs hex-encoded (see displayOutboxID) since a
-		// legacy entry's raw stored ID is arbitrary bytes, not printable
-		// text. Try that hex form first; only fall back to a literal match
-		// (for a caller that already has the raw ID, e.g. scripting against
-		// LoadOutbox directly) if nothing matches the decoded bytes -- a
-		// value that happens to be valid hex but was meant literally must
-		// still be
-		// reachable.
-		matches := findOutboxMatches(ob.Entries, id)
-		if len(matches) == 0 {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf("no outbox entry with id %q", id))
-		}
-		if len(matches) > 1 {
-			// An ID alone cannot distinguish entries that share it. Refuse
-			// rather than guess which queued payload the caller intended;
-			// `list` marks these entries so they can be inspected.
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf(
-				"%d entries share id %q -- refusing to guess which one to retry; use `storage outbox list` to inspect", len(matches), id))
-		}
-
-		entry := matches[0]
-		// Group entries need a group-aware dispatch path (relay publish plus
-		// group-chat bookkeeping) that does not exist yet. Generic AttemptSend
-		// only knows the DM path: it would publish the event and then store
-		// DM history keyed by RecipientNpub (wrong recipient semantics for a
-		// group message) and remove the queue entry, silently losing group
-		// delivery state. Reject before any publish, history write, or outbox
-		// mutation rather than let that happen.
-		if entry.Route == OutboxRouteGroup || entry.Status == OutboxStatusGroupPending || entry.Status == OutboxStatusGroupFailed {
-			return common.NewExitError(common.ErrCodeUser, fmt.Errorf(
-				"entry %s uses the group route; manual DM retry is not supported for group entries yet", displayOutboxID(entry.ID)))
-		}
-		relays := entry.Relays
-		if len(relays) == 0 {
-			relays, err = common.ResolveRelays(c)
-			if err != nil {
-				return err
-			}
-		}
-		result, sendErr := AttemptSend(ctx, ob, entry, relays, time.Duration(timeoutSeconds)*time.Second)
-		output := retryResult(entry.ID, result)
-		if !result.Attempted && !result.Superseded && !result.QueueStateUnknown {
-			// A pre-publish failure can leave the selected snapshot stale; do not
-			// claim that it remains queued unless AttemptSend confirmed that.
-			output.QueueStateUnknown = true
-		}
-		if sendErr != nil {
-			err := fmt.Errorf("%s: %w", retryStatusMessage(output), sendErr)
-			if result.Superseded {
-				return common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
-			}
-			return common.NewExitErrorWithData(common.ErrCodeOther, err, output)
-		}
-		if result.Superseded {
-			err := fmt.Errorf("%s: queue entry changed or was removed during retry", retryStatusMessage(output))
-			return common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
-		}
-		if !result.Attempted {
-			err := fmt.Errorf("%s: retry did not attempt a relay publish", retryStatusMessage(output))
-			return common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+			return err
 		}
 		common.Emit(jsonMode, output, func() { printOutboxRetryResult(output) })
 		return nil
 	},
+}
+
+// OutboxRetryData is `storage outbox retry --id` once its flags are read: one
+// immediate DM publish of entry id. resolveRelays gives the relays for an
+// entry that has none of its own. A failed retry returns its result as the
+// error's data, as the CLI prints it.
+func OutboxRetryData(ctx context.Context, id string, timeout time.Duration, resolveRelays func() ([]string, error)) (outboxRetryResult, error) {
+	ob, err := LoadOutbox()
+	if err != nil {
+		return outboxRetryResult{}, fmt.Errorf("failed to load outbox: %w", err)
+	}
+
+	// `list` displays IDs hex-encoded (see displayOutboxID) since a
+	// legacy entry's raw stored ID is arbitrary bytes, not printable
+	// text. Try that hex form first; only fall back to a literal match
+	// (for a caller that already has the raw ID, e.g. scripting against
+	// LoadOutbox directly) if nothing matches the decoded bytes -- a
+	// value that happens to be valid hex but was meant literally must
+	// still be
+	// reachable.
+	matches := findOutboxMatches(ob.Entries, id)
+	if len(matches) == 0 {
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf("no outbox entry with id %q", id))
+	}
+	if len(matches) > 1 {
+		// An ID alone cannot distinguish entries that share it. Refuse
+		// rather than guess which queued payload the caller intended;
+		// `list` marks these entries so they can be inspected.
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf(
+			"%d entries share id %q -- refusing to guess which one to retry; use `storage outbox list` to inspect", len(matches), id))
+	}
+
+	entry := matches[0]
+	// Group entries need a group-aware dispatch path (relay publish plus
+	// group-chat bookkeeping) that does not exist yet. Generic AttemptSend
+	// only knows the DM path: it would publish the event and then store
+	// DM history keyed by RecipientNpub (wrong recipient semantics for a
+	// group message) and remove the queue entry, silently losing group
+	// delivery state. Reject before any publish, history write, or outbox
+	// mutation rather than let that happen.
+	if entry.Route == OutboxRouteGroup || entry.Status == OutboxStatusGroupPending || entry.Status == OutboxStatusGroupFailed {
+		return outboxRetryResult{}, common.NewExitError(common.ErrCodeUser, fmt.Errorf(
+			"entry %s uses the group route; manual DM retry is not supported for group entries yet", displayOutboxID(entry.ID)))
+	}
+	relays := entry.Relays
+	if len(relays) == 0 {
+		relays, err = resolveRelays()
+		if err != nil {
+			return outboxRetryResult{}, err
+		}
+	}
+	result, sendErr := AttemptSend(ctx, ob, entry, relays, timeout)
+	output := retryResult(entry.ID, result)
+	if !result.Attempted && !result.Superseded && !result.QueueStateUnknown {
+		// A pre-publish failure can leave the selected snapshot stale; do not
+		// claim that it remains queued unless AttemptSend confirmed that.
+		output.QueueStateUnknown = true
+	}
+	if sendErr != nil {
+		err := fmt.Errorf("%s: %w", retryStatusMessage(output), sendErr)
+		if result.Superseded {
+			return output, common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
+		}
+		return output, common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+	}
+	if result.Superseded {
+		err := fmt.Errorf("%s: queue entry changed or was removed during retry", retryStatusMessage(output))
+		return output, common.NewExitErrorWithData(common.ErrCodeWriteConflict, err, output)
+	}
+	if !result.Attempted {
+		err := fmt.Errorf("%s: retry did not attempt a relay publish", retryStatusMessage(output))
+		return output, common.NewExitErrorWithData(common.ErrCodeOther, err, output)
+	}
+	return output, nil
 }
 
 type outboxRetryResult struct {

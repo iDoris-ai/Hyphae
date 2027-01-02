@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"text/tabwriter"
@@ -86,8 +87,6 @@ Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
 
-				var identity *types.Identity
-
 				if ks.Encrypted {
 					if password == "" {
 						if common.JSONMode(c) {
@@ -101,10 +100,6 @@ Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 
 					if err := UnlockKeyStore(ks, password); err != nil {
 						return common.NewExitError(common.ErrCodeAuth, fmt.Errorf("failed to unlock keystore: %w", err))
 					}
-					identity, err = CreateIdentityWithPassword(ks, nickname, password)
-					if err != nil {
-						return err
-					}
 				} else if password != "" || c.Bool("password-prompt") {
 					if len(ks.Identities) > 0 {
 						return common.NewExitError(common.ErrCodeUser, fmt.Errorf("encrypt the existing keystore with 'identity change-password' before creating another identity with a password"))
@@ -115,48 +110,25 @@ Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 
 							return fmt.Errorf("failed to set password: %w", err)
 						}
 					}
-					identity, err = CreateIdentityWithPassword(ks, nickname, password)
-					if err != nil {
-						return err
-					}
-				} else {
-					identity, err = CreateIdentity(ks, nickname)
-					if err != nil {
-						return err
-					}
 				}
-
-				if c.Bool("default") {
-					if err := SetDefault(ks, nickname); err != nil {
-						return err
-					}
+				view, err := CreateIdentityView(ks, nickname, password, c.Bool("default"))
+				if err != nil {
+					return err
 				}
 
 				green := color.New(color.FgGreen).SprintFunc()
 				yellow := color.New(color.FgYellow).SprintFunc()
 				cyan := color.New(color.FgCyan).SprintFunc()
 
-				if err := audit.LogAction(nickname, audit.ActionIdentityCreated, map[string]any{"npub": identity.Npub}); err != nil {
-					fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", err)
-				}
 				// stderr only, so --json stdout stays a pure envelope. ks.Encrypted is
 				// read after the create/unlock above, so a create that just encrypted a
 				// fresh keystore with --password-stdin/--password does not warn.
 				if !ks.Encrypted {
 					fmt.Fprintln(os.Stderr, createPlaintextKeystoreWarning)
 				}
-				type identityOutput struct {
-					Nickname  string `json:"nickname"`
-					Npub      string `json:"npub"`
-					Default   bool   `json:"default"`
-					Encrypted bool   `json:"encrypted"`
-				}
-				common.Emit(common.JSONMode(c), identityOutput{
-					Nickname: nickname, Npub: identity.Npub,
-					Default: ks.DefaultIdentity == nickname, Encrypted: ks.Encrypted,
-				}, func() {
+				common.Emit(common.JSONMode(c), view, func() {
 					fmt.Printf("✅ Created identity '%s'\n", green(nickname))
-					fmt.Printf("   Npub: %s\n", yellow(identity.Npub))
+					fmt.Printf("   Npub: %s\n", yellow(view.Npub))
 					fmt.Printf("   Nsec: %s (stored securely)\n", yellow("[hidden]"))
 					if ks.Encrypted {
 						fmt.Printf("   Encryption: %s\n", cyan("AES-256-GCM + scrypt"))
@@ -178,28 +150,9 @@ Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
 
-				identities := ListIdentities(ks)
-
-				// Never serialize types.Identity directly for --json: it carries Nsec.
-				// Build a redacted view with only what human mode already prints.
-				type identityEntry struct {
-					Nickname  string `json:"nickname"`
-					Npub      string `json:"npub"`
-					Default   bool   `json:"default"`
-					Encrypted bool   `json:"encrypted"`
-				}
-				entries := make([]identityEntry, 0, len(identities))
-				for _, identity := range identities {
-					entries = append(entries, identityEntry{
-						Nickname:  identity.Nickname,
-						Npub:      identity.Npub,
-						Default:   identity.Nickname == ks.DefaultIdentity,
-						Encrypted: ks.Encrypted,
-					})
-				}
-
+				entries := IdentityViews(ks)
 				common.Emit(jsonMode, entries, func() {
-					if len(identities) == 0 {
+					if len(entries) == 0 {
 						fmt.Println("No identities found. Create one with:")
 						fmt.Println("  hyphae identity create --nickname <name>")
 						return
@@ -251,16 +204,11 @@ Identities are stored in the data directory (~/.hyphae/ or --data-dir) with 600 
 				if _, exists := ks.Identities[nickname]; !exists {
 					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("identity '%s' not found", nickname))
 				}
-				if err := SetDefault(ks, nickname); err != nil {
+				data, err := UseIdentityData(ks, nickname)
+				if err != nil {
 					return err
 				}
-
-				common.Emit(jsonMode, map[string]any{
-					"nickname":  nickname,
-					"npub":      ks.Identities[nickname].Npub,
-					"default":   true,
-					"encrypted": ks.Encrypted,
-				}, func() { fmt.Printf("✅ Default identity set to '%s'\n", nickname) })
+				common.Emit(jsonMode, data, func() { fmt.Printf("✅ Default identity set to '%s'\n", nickname) })
 				return nil
 			},
 		},
@@ -344,42 +292,22 @@ Contacts are stored locally and mapped to their npubs.`,
 				jsonMode := common.JSONMode(c)
 				nickname := c.String("nickname")
 				npub := c.String("npub")
-				if nickname == "" || npub == "" {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--nickname and --npub are required"))
-				}
-				if _, err := common.ParsePublicKey(npub); err != nil {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("--npub must be a valid public key"))
+				if err := ValidateContactInput(nickname, npub); err != nil {
+					return err
 				}
 				ks, err := LoadKeyStore()
 				if err != nil {
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
-
-				role := types.Role(c.String("role"))
-				if role != types.RoleHuman && role != types.RoleAgent {
-					return common.NewExitError(common.ErrCodeUser, fmt.Errorf("invalid --role %q: must be %q or %q", role, types.RoleHuman, types.RoleAgent))
-				}
-
-				if err := AddContactWithRole(ks, nickname, npub, role); err != nil {
+				data, err := AddContactData(ks, nickname, npub, types.Role(c.String("role")))
+				if err != nil {
 					return err
-				}
-
-				actor := ks.DefaultIdentity
-				if actor == "" {
-					actor = "unknown"
-				}
-				if err := audit.LogAction(actor, audit.ActionContactAdded, map[string]any{"nickname": nickname, "npub": ks.Contacts[nickname].Npub}); err != nil {
-					fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", err)
 				}
 
 				green := color.New(color.FgGreen).SprintFunc()
 				yellow := color.New(color.FgYellow).SprintFunc()
 
-				common.Emit(jsonMode, map[string]string{
-					"nickname": nickname,
-					"npub":     ks.Contacts[nickname].Npub,
-					"role":     role.String(),
-				}, func() {
+				common.Emit(jsonMode, data, func() {
 					fmt.Printf("✅ Added contact '%s'\n", green(nickname))
 					fmt.Printf("   Npub: %s\n", yellow(npub))
 				})
@@ -397,22 +325,8 @@ Contacts are stored locally and mapped to their npubs.`,
 					return fmt.Errorf("failed to load keystore: %w", err)
 				}
 
-				contacts := ListContacts(ks)
-				type contactEntry struct {
-					Nickname string `json:"nickname"`
-					Npub     string `json:"npub"`
-					Role     string `json:"role"`
-				}
-				entries := make([]contactEntry, 0, len(contacts))
-				for _, contact := range contacts {
-					entries = append(entries, contactEntry{
-						Nickname: contact.Nickname,
-						Npub:     contact.Npub,
-						Role:     contact.Role.String(),
-					})
-				}
-
-				common.Emit(jsonMode, entries, func() {
+				contacts := ContactViews(ks)
+				common.Emit(jsonMode, contacts, func() {
 					if len(contacts) == 0 {
 						fmt.Println("No contacts found. Add one with:")
 						fmt.Println("  hyphae contact add --nickname <name> --npub <npub>")
@@ -425,7 +339,7 @@ Contacts are stored locally and mapped to their npubs.`,
 
 					for _, contact := range contacts {
 						npubShort := contact.Npub[:20] + "..."
-						fmt.Fprintf(w, "%s\t%s\t%s\n", contact.Nickname, npubShort, contact.Role.String())
+						fmt.Fprintf(w, "%s\t%s\t%s\n", contact.Nickname, npubShort, contact.Role)
 					}
 					w.Flush()
 				})
@@ -436,4 +350,45 @@ Contacts are stored locally and mapped to their npubs.`,
 		contactRenameCmd,
 		contactRemoveCmd,
 	},
+}
+
+// IdentityView is an identity as the CLI and serve print it (no Nsec).
+type IdentityView struct {
+	Nickname  string `json:"nickname"`
+	Npub      string `json:"npub"`
+	Default   bool   `json:"default"`
+	Encrypted bool   `json:"encrypted"`
+}
+
+// IdentityViews is the `identity list --json` data.
+func IdentityViews(ks *types.KeyStore) []IdentityView {
+	out := make([]IdentityView, 0, len(ks.Identities))
+	for _, id := range ListIdentities(ks) {
+		out = append(out, IdentityView{Nickname: id.Nickname, Npub: id.Npub, Default: id.Nickname == ks.DefaultIdentity, Encrypted: ks.Encrypted})
+	}
+	return out
+}
+
+// CreateIdentityView creates nickname and returns the `identity create` data.
+func CreateIdentityView(ks *types.KeyStore, nickname, password string, makeDefault bool) (IdentityView, error) {
+	id, err := storeIdentity(ks, nickname, password, nil, makeDefault) // one write
+	if err != nil {
+		return IdentityView{}, err
+	}
+	if err := audit.LogAction(nickname, audit.ActionIdentityCreated, map[string]any{"npub": id.Npub}); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  audit log failed: %v\n", err)
+	}
+	return IdentityView{Nickname: nickname, Npub: id.Npub, Default: ks.DefaultIdentity == nickname, Encrypted: ks.Encrypted}, nil
+}
+
+// UseIdentityData makes nickname the default; it returns the `identity use` data.
+func UseIdentityData(ks *types.KeyStore, nickname string) (map[string]any, error) {
+	if err := SetDefault(ks, nickname); err != nil {
+		var nf *IdentityNotFoundError
+		if errors.As(err, &nf) {
+			return nil, common.NewExitError(common.ErrCodeUser, err)
+		}
+		return nil, err
+	}
+	return map[string]any{"nickname": nickname, "npub": ks.Identities[nickname].Npub, "default": true, "encrypted": ks.Encrypted}, nil
 }
