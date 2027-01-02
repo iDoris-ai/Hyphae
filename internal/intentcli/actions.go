@@ -330,8 +330,13 @@ func withdrawCmd() *cli.Command {
 					continue
 				}
 				key := intent2.Key{Intent: id, Responder: f.Responder}
-				_, sess, err := loadSessionState(e.sk, key)
-				if err == nil && sess.StateAt(nowFn()).Terminal() {
+				// A withdraw logged by an earlier run but on no relay yet: send it
+				// now, or the session below looks over while the peer never heard.
+				_, rerr := e.republish(ctx, key)
+				f, sess, err := loadSessionState(e.sk, key)
+				if err == nil && sess.StateAt(nowFn()).Terminal() && hasPending(f, sess.AppliedIDs()) {
+					err = errors.Join(rerr, netErr(errors.New("my closing message is logged but on no relay yet")))
+				} else if err == nil && sess.StateAt(nowFn()).Terminal() {
 					continue // already over; a Confirmed deal stands and gets no withdraw, but the card still comes down
 				}
 				if err == nil && sess.Confirmed(f.Side) {

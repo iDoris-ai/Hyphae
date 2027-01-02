@@ -138,6 +138,11 @@ func (e *env) maybeReveal(ctx context.Context, key intent2.Key, f *SessionFile, 
 	if err := rec.CheckOutgoing("confirmed", fields); err != nil {
 		return "", nil, err
 	}
+	// My Confirmed may rest on my own confirm that no relay has yet: the peer
+	// would get my reveal while its fold still waits for that confirm.
+	if cur, err := LoadSession(e.sk, key); err != nil || hasPending(cur, sess.AppliedIDs()) {
+		return "", nil, errors.Join(err, errors.New("my earlier messages are not on a relay yet; the reveal waits until `hyphae intent sync` has sent them"))
+	}
 	id, ok, err := e.send(ctx, key, sess, f.Peer, map[string]any{"v": 2, "type": "reveal", "intent": key.Intent, "fields": fields})
 	if err == nil { // logged by send: record it (a crash here leaves the log as the truth)
 		f.RevealedSent = true
